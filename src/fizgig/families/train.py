@@ -93,6 +93,10 @@ def _step_scheduler(optimizer, kind, warmup, total, cycles=1, power=1.0):
 def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, arch_id, extra=None, ema=None):
     state_dir = os.path.join(output_dir, f"{output_name}-{epoch:06d}-state")
     os.makedirs(state_dir, exist_ok=True)
+    if getattr(net, "kind", None) == "oftv2":
+        # Do not leave an old commit marker visible while overwriting a state.
+        from pathlib import Path
+        Path(state_dir, "training_state.json").unlink(missing_ok=True)
     net.save(os.path.join(state_dir, "lora.safetensors"), dtype=torch.float32)
     torch.save(optimizer.state_dict(), os.path.join(state_dir, "optimizer.pt"))
     if ema is not None:
@@ -101,9 +105,13 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     if torch.cuda.is_available():
         rng["cuda"] = torch.cuda.get_rng_state_all()
     torch.save(rng, os.path.join(state_dir, "rng.pt"))
-    with open(os.path.join(state_dir, "training_state.json"), "w", encoding="utf-8") as f:   # commit marker, last
-        json.dump({"epoch": epoch, "global_step": global_step, "architecture": arch_id,
-                   "optimizer": optimizer.__class__.__name__, **(extra or {})}, f)
+    marker = {"epoch": epoch, "global_step": global_step, "architecture": arch_id,
+              "optimizer": optimizer.__class__.__name__, **(extra or {})}
+    if getattr(net, "kind", None) == "oftv2":
+        _write_json(os.path.join(state_dir, "training_state.json"), marker)
+    else:
+        with open(os.path.join(state_dir, "training_state.json"), "w", encoding="utf-8") as f:
+            json.dump(marker, f)
     logger.info(f"[state] saved -> {state_dir}")
     return state_dir
 
@@ -150,7 +158,7 @@ def _legacy_perm(driver, net):
     return {k: here[key] for k, key in enumerate(old)}
 
 
-def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, driver=None):
+def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, driver=None, *, oft_contract=None, ema=None):
     """(epoch, global step, training_state.json) of a saved state, its LoRA weights and RNG restored. The optimizer
     (and, by the caller, the EMA) is restored only from a state this family wrote: another trainer's (the original
     Krea 2's) orders its parameters differently, so its moments would land on the wrong tensors - that state goes on
@@ -158,6 +166,21 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     A pause saved by an accelerate trainer (the old Klein trainer: model.safetensors holding the LoRA, the epoch in the
     folder name, adaptive_lr_state.json beside it) goes on the same way; its global step is None (the caller counts
     it from the epoch)."""
+    if getattr(net, "kind", None) == "oftv2":
+        from fizgig.oftv2.trainer import validate_resume, validate_optimizer_state
+        with open(os.path.join(state_dir, "training_state.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+        validate_resume(meta, oft_contract, optimizer, ema, state_dir, arch)
+        sd = torch.load(os.path.join(state_dir, "optimizer.pt"), map_location="cpu", weights_only=True)
+        validate_optimizer_state(sd, optimizer, expected_updates=meta["oftv2_scheduler"]["last_epoch"])
+        net.load_trainable(os.path.join(state_dir, "lora.safetensors"))
+        optimizer.load_state_dict(sd)
+        rng = torch.load(os.path.join(state_dir, "rng.pt"), map_location="cpu", weights_only=True)
+        torch.set_rng_state(rng["torch"])
+        if "cuda" in rng and torch.cuda.is_available():
+            torch.cuda.set_rng_state_all(rng["cuda"])
+        meta["own_state"] = True
+        return meta["epoch"], meta["global_step"], meta
     legacy = os.path.join(state_dir, "model.safetensors")
     if not os.path.isfile(os.path.join(state_dir, "training_state.json")) and os.path.isfile(legacy):
         m = re.search(r"-(\d{6})-state$", os.path.basename(os.path.normpath(state_dir)))
@@ -855,6 +878,9 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
             quant.move(dit, "cpu")
             torch.cuda.empty_cache()
             _preview_vram("DiT parked for the decode")
+        if getattr(net, "kind", None) == "oftv2":
+            done.add("oft_vae")
+            vae.to(device)
         per = len(mults)
         for i in range(len(lats) // per):
             p = os.path.join(out_dir, f"{output_name}_e{epoch:06d}_{i:02d}_{ts}_{seed + i}.png")
@@ -868,6 +894,8 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
                 q = p if m is None else f"{p[:-4]}_s{int(round(m * 100)):03d}.png"
                 paths += driver.save_preview(driver.decode(vae, lat, width, height), q)
     finally:
+        if "oft_vae" in done:
+            vae.to("cpu")
         if "eager" in done:
             _eager.__exit__(None, None, None)
         if "i8a" in done:
@@ -1172,6 +1200,10 @@ def _reg_limit(group, per_epoch, say=False):
     group.cumulative_sizes = group.cumsum(group.datasets)
 
 
+from fizgig.oftv2.numerics import scoped_train
+
+
+@scoped_train
 def train_family(family, dit_path, dataset_config, output_dir, output_name, *, network_dim=32, network_alpha=32,
                  preview_small_card_cap=0,
                  learning_rate=1e-4, max_train_epochs=16, save_every_n_epochs=1, save_until_epoch=0,
@@ -1194,6 +1226,10 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  max_grad_norm=1.0, ema_decay=0.0, optimizer_type=None, optimizer_args="",
                  lr_scheduler="constant", lr_warmup_steps=0, lr_scheduler_num_cycles=1, lr_scheduler_power=1.0,
                  gradient_accumulation_steps=1, compile_blocks="auto", gradient_checkpointing="auto", blocks_to_swap=0, network_type="lora", lokr_factor=8,
+                 oftv2_block_size=16, oftv2_init_weights=None,
+                 oftv2_loader="stream", oftv2_attention="auto", oftv2_deterministic=False,
+                 oftv2_activation="int8", oftv2_compute="bf16", oftv2_scaled=False, oftv2_targets="full",
+                 oftv2_shared_qkv=False, oftv2_dropout=0.0, oftv2_generator_cap=0.0,
                  log_per_image_loss=False, per_image_lr=False, auto_recaption=False, warmup_look_outliers=False,
                  training_maps=False, training_maps_images=3,
                  trigger_word=None, trigger_position="start", recaption_triggers=None, recaption_instruction=None,
@@ -1215,11 +1251,52 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     validate_output_name(output_name)          # before any model loads, not at the first save an epoch in (#70)
     # none given: a LoRA trains with AdamW, a fine-tune with Adafactor (#312)
     ft_optimizer_type, optimizer_type = optimizer_type or "adafactor", optimizer_type or "adamw"
+    oft = network_type == "oftv2"
+    oft_contract = None
+    from fizgig.oftv2.r4b import validate_options, checkpoint_provenance
+    r4b = validate_options(oft, precision, blocks_to_swap, masked_training, mask_prior,
+                           oftv2_activation, oftv2_compute, oftv2_scaled, oftv2_targets, oftv2_shared_qkv,
+                           oftv2_dropout, oftv2_generator_cap)
+    if oft:
+        provenance = checkpoint_provenance(dit_path)
+        logger.info("[OFTv2] checkpoint provenance: %s", json.dumps(provenance))
+        from fizgig.oftv2.trainer import validate
+        validate(desc.key, oftv2_block_size, precision, blocks_to_swap, optimizer_type, ema_decay,
+                 compile_blocks, oftv2_init_weights, resume_state_dir,
+                 {"fine-tune": finetune, "slider": slider_pairs or slider_prompts,
+                  "training/context adapter": training_adapter or context_lora_path,
+                  "alternate preview model/adapter": speed_lora or preview_lora or preview_checkpoint or preview_int8,
+                  "reference preview": sample_reference or sample_ref_images or sample_keyframes or sample_image,
+                  "DOP": dop, "training maps": training_maps, "adaptive LR": adaptive_lr,
+                  "loss-watch features": log_per_image_loss or per_image_lr or auto_recaption or warmup_look_outliers,
+                  "shared training": share_worker, "send-only swap": send_only_swap,
+                  "automatic batch size": batch_size_auto, "staged dataset": stage_dataset_config, "multi-caption": multi_caption,
+                  "face boost": face_weight != 1.0, "LR boost": lr_boost,
+                  "regularization": reg_per_epoch, "SFT attention-only": str((family_options or {}).get("lora_sft", "")) == "1"})
+        compile_blocks, gradient_checkpointing = "off", True
+        from fizgig.oftv2.numerics import LOADERS, BACKENDS
+        if oftv2_loader not in LOADERS or oftv2_attention not in BACKENDS:
+            raise ValueError("Invalid OFTv2 loader/attention setting")
+        if optimizer_type.lower() == "prodigy" and (lr_scheduler != "constant" or lr_warmup_steps or learning_rate != 1.0):
+            raise ValueError("OFTv2 Prodigy requires constant scheduler, no warmup and LR multiplier 1.0")
+        if (sample_every_n_epochs or sample_at_first) and (not sample_prompts or len(sample_prompts) > 4 or not vae_path or not te_path):
+            raise ValueError("OFTv2 previews require VAE/text encoder and at most four prompts")
+        logger.info(f"[OFTv2] loader={oftv2_loader}, attention={oftv2_attention}, strict={oftv2_deterministic}; full checkpointing, CPU EMA")
+    elif oftv2_init_weights or oftv2_block_size != 16 or oftv2_attention != "auto" or oftv2_deterministic:
+        raise ValueError("OFTv2 options require --network_type oftv2")
     if context_lora_path and finetune:
         raise RuntimeError("A Context LoRA trains a LoRA on top of another one; a fine-tune trains the base model "
                            "itself, so the two don't combine. Drop --context_lora_path.")
     driver = desc.load_driver()
     driver.set_options(dict(family_options or {}))      # before the data: an option may shape the dataset
+    if oft:
+        driver.int8_weight_only = oftv2_activation == "bf16"
+    if oft and oftv2_loader == "stream":
+        from types import MethodType
+        from fizgig.oftv2.stream_probe import stream_dit, load_bf16
+        driver.stream_dit = MethodType(stream_dit, driver)
+        driver.load_dit = MethodType(load_bf16, driver)
+        driver.force_stream_load = True
     if train_blocks:
         train_blocks = driver.expand_train_blocks(train_blocks)
     arch = desc.arch_id
@@ -1242,6 +1319,15 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     sample_cfg_scale = desc.preview_cfg if sample_cfg_scale is None else sample_cfg_scale
     sample_width = sample_width or desc.preview_width
     sample_height = sample_height or desc.preview_height
+    if oft and sample_prompts:
+        if sample_strengths:
+            raise ValueError("OFTv2 preview strength sweeps are not yet qualified")
+        if not 1 <= sample_steps <= 50 or min(sample_width, sample_height) < 256:
+            raise ValueError("OFTv2 preview: 1–50 steps and dimensions at least 256")
+        if max(sample_width, sample_height) > 768:
+            sample_width, sample_height = _cap_canvas(sample_width, sample_height, 768)
+        if min(sample_width, sample_height) < 256 or sample_width % 16 or sample_height % 16:
+            raise ValueError("OFTv2 preview dimensions must be multiples of 16, 256–768")
     lowmem = _small_card_previews()
     # Krea 2 always (#123); another model only when its Faster, smaller previews tick asks (#309)
     canvas_cap = int(getattr(desc, "preview_small_card_cap", 0) or preview_small_card_cap or 0) if lowmem else 0
@@ -1258,6 +1344,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     device = torch.device("cuda")
     quant.apply_vram_cap()          # FIZGIG_SIM_VRAM_GB: behave like a smaller card
     torch.manual_seed(seed)
+    if oft:
+        random.seed(seed)
     os.makedirs(output_dir, exist_ok=True)
 
     # ---- sliders: a signed dial, trained at +1 and -1 ------------------------------------------------
@@ -1353,6 +1441,11 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         if not dataset_config:
             raise RuntimeError("--dataset_config is required (only a prompt-pair slider trains without a dataset)")
         user_config = load_user_config(dataset_config)
+        if oft:
+            general = user_config.get("general", {})
+            for ds in user_config.get("datasets", []):
+                if int(ds.get("batch_size", general.get("batch_size", 1))) != 1 or ds.get("is_reg") or ds.get("control_directory") or ds.get("multi_caption", general.get("multi_caption")):
+                    raise ValueError("OFTv2 gate supports batch 1, ordinary still-image datasets only")
         if batch_size_auto:
             _apply_auto_batch(desc, driver, user_config, precision, blocks_to_swap, dict(
                 dit=dit_path, slider=slider, finetune=finetune, dop=bool(dop), share=share_worker is not None,
@@ -1376,6 +1469,11 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             ImageDataset.face_area = face_area if face_area in FACE_AREAS else "face"
         group = generate_dataset_group_by_blueprint(blueprint.dataset_group, training=True,
                                                     num_timestep_buckets=None, shared_epoch=shared_epoch)
+    if oft:
+        # Preserve the upstream bucket manager's index order, but make initial item ordering stable.
+        for ds in group.datasets:
+            for items in ds.batch_manager.buckets.values():
+                items.sort(key=lambda it: str(it.latent_cache_path))
     if group.num_train_items == 0:
         raise RuntimeError("No training items - run the cache stages (families/cache.py) first.")
     masked_images = 0
@@ -1511,7 +1609,9 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         logger.info(f"[batch] {bsz} pictures a step, each from the same size bucket; a batch whose captions differ "
                     "in shape runs each shape's pictures as their own group")
     _reg_limit(group, reg_per_epoch, say=True)     # a LoRA's regularisation set: its share an epoch (--reg_per_epoch)
+    oft_order_gen = torch.Generator() if oft else None
     loader = DataLoader(group, batch_size=1, shuffle=True, num_workers=0,
+                        generator=oft_order_gen,
                         collate_fn=(lambda b: b[0]) if slider_prompts else _Collator(shared_epoch, group))
     # Start at a smaller size: the first stage_until of the epochs draw from this dataset (its own cache folder),
     # blending into the full size over stage_blend of the run
@@ -1551,7 +1651,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 f"{steps_per_epoch} steps/epoch")
     _launch = uuid.uuid4().hex[:12]      # this launch: a re-run of the same name is a new training share
     # what keeps this run on one GPU (the share's half would train without it), for the Helpers tab to say so
-    _share_off = ("a fine-tune" if finetune else
+    _share_off = ("OFTv2" if oft else "a fine-tune" if finetune else
                   "a regularisation dataset" if any(getattr(ds, "is_reg", False) for ds in group.datasets) else
                   "Start at a smaller size" if low_loader is not None else
                   "Your subject and other people" if dop else
@@ -1594,9 +1694,48 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                            "what the LoRA sees is the regularisation set, so it learns your subject more slowly")
 
     # ---- Auto precision / swap: planned on an empty card (the description's figures include the preview VAE)
-    auto_precision = precision == "auto"
-    ema_on_cpu = False                         # a tight 4-bit fit keeps the EMA's average in system memory (#422)
-    if precision == "auto" or blocks_to_swap < 0:
+    if oft:
+        from fizgig.oftv2.planner import plan as oft_plan, attention_reserve
+        req = (precision, blocks_to_swap)
+        mp_oft = _largest_bucket_mp(group)
+        if not mp_oft:
+            raise ValueError("OFTv2 cannot determine largest cached image bucket")
+        from fizgig.oftv2.hardware import inventory, probe_int8, fingerprint, scope, load_measurements, ram_info
+        hw = inventory()
+        host_ram = ram_info()
+        if host_ram:
+            logger.info("[OFTv2] host RAM: %s", host_ram)
+            if host_ram['available_gib'] < 14:
+                logger.warning("[OFTv2] Under 14 GiB available host RAM; the measured whole-model load used about 13 GiB process-tree RSS. Streaming reduces startup RAM; paging is still possible.")
+        if not hw['native_bf16']:
+            raise ValueError("OFTv2 currently requires native BF16 support, including INT8 backward")
+        # Probe only if INT8 is requested or may be selected. Do not substitute a
+        # different precision when a saved state specifies INT8.
+        int8_ok, probe_why = (True, "weight-only, no INT8 activation kernel required") if oftv2_activation == "bf16" else (probe_int8() if precision != "bf16" else (None, "not requested"))
+        logger.info("[OFTv2] hardware: %s; INT8 probe: %s", hw, probe_why)
+        measured = []
+        profile_path = os.environ.get("FIZGIG_OFTV2_PROFILE", "")
+        if profile_path and not r4b and oftv2_attention == "auto" and not oftv2_deterministic and not sample_prompts and not resume_state_dir and optimizer_type.lower() == "adamw" and oftv2_block_size == 16:
+            shapes = {tuple(k[-2:]) for ds in group.datasets for k in ds.batch_manager.bucket_resos}
+            measured, profile_why = load_measurements(profile_path, fingerprint(),
+                scope(dit_path, shapes, oftv2_block_size, optimizer_type, ema_decay))
+            logger.info("[OFTv2] local calibration: %s", profile_why)
+        free = quant.free_vram_gb()
+        if oftv2_attention == "math" or (oftv2_deterministic and oftv2_attention == "auto"):
+            # Conservative provisional allowance for FP32 attention intermediates; exact cost depends on tokens.
+            extra = attention_reserve(mp_oft, oftv2_attention, oftv2_deterministic)
+            if precision == "auto" or blocks_to_swap < 0:
+                if free <= extra:
+                    raise ValueError("OFTv2 math attention may not fit; lower target MP or use explicit measured placement")
+                free -= extra
+            logger.warning("[OFTv2] math attention extra-memory allowance %.2f GiB (provisional; explicit precision/swap override bypasses)", extra)
+        precision, blocks_to_swap, why = oft_plan(precision, blocks_to_swap, mp_oft, oftv2_block_size,
+                                                 free, quant.card_gb(), resume_state_dir,
+                                                 native_bf16=hw['native_bf16'], int8_ok=int8_ok, measured=measured)
+        logger.info(f"[OFTv2] memory plan: {precision}, block swap {blocks_to_swap} ({why}); asked {req}")
+    auto_precision = precision == "auto" and not oft
+    ema_on_cpu = oft                           # a tight 4-bit fit keeps the EMA's average in system memory (#422)
+    if not oft and (precision == "auto" or blocks_to_swap < 0):
         req = (precision, blocks_to_swap)
         res = user_config.get("general", {}).get("resolution") or [1024, 1024]
         mp = (res[0] * res[1] if isinstance(res, (list, tuple)) else res * res) / 1e6
@@ -1825,7 +1964,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     if sample_reference and not driver.supports_references:
         logger.warning(f"[sample] {desc.display_name} has no edit previews - ignoring --sample_reference")
         sample_reference = None
-    if sample_prompts and sample_every_n_epochs and te_path and vae_path:
+    if sample_prompts and (sample_every_n_epochs or (oft and sample_at_first)) and te_path and vae_path:
         logger.info("[sample] encoding %d preview prompt(s) with %s", len(sample_prompts), desc.text_encoder_label)
         if sample_reference:
             ref_imgs, (sample_width, sample_height) = _load_references(sample_reference, sample_width, sample_height,
@@ -1863,7 +2002,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         driver.unload_text_encoder(te)
         del te
         release_memory()       # the encoder's cycle freed now, not at the next collection
-        vae = driver.load_vae(vae_path, device)
+        vae = driver.load_vae(vae_path, "cpu" if oft else device)
         if ref_pictures:
             driver.set_preview_references(vae, ref_pictures)
         if sample_keyframes and desc.preview_keyframes:
@@ -1894,7 +2033,12 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             logger.info(f"[block swap] Faster block swap is off for this run: only {blocks_to_swap} blocks swapped (it helps from 4)")
         elif int(blocks_to_swap or 0) > 0:
             send_only = True
+    if oft:
+        logger.info("[OFTv2] runtime quantization: source=BF16 weights=%s activations=%s rotation=%s; options=%s",
+                    precision, (oftv2_activation if precision == "int8" else "bf16"), oftv2_compute, json.dumps(r4b))
     dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only)
+    if oft and oftv2_loader == "stream":
+        logger.info("[OFTv2] production streaming load completed (%s)", precision)
     if gradient_checkpointing:
         driver.enable_gradient_checkpointing(dit, True)
         dit.gc_off_blocks = gc_off_blocks       # the compiled blocks / H3's loop leave the last ones un-checkpointed
@@ -1988,7 +2132,15 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 raise RuntimeError(f"--train_blocks: {', '.join(unknown)} are not {desc.display_name} blocks")
             blocks = set(train_blocks)
             logger.info(f"[blocks] the LoRA trains {len(blocks)} of {len(known)} blocks only: {', '.join(train_blocks)}")
-        net.add_trainable(network_dim, network_alpha, blocks=blocks, kind=network_type, factor=lokr_factor)
+        net.add_trainable(network_dim, network_alpha, blocks=blocks, kind=network_type, factor=lokr_factor,
+                          oftv2_block_size=oftv2_block_size, oftv2_compute=oftv2_compute, oftv2_scaled=oftv2_scaled,
+                          oftv2_targets=oftv2_targets, oftv2_shared_qkv=oftv2_shared_qkv, oftv2_dropout=oftv2_dropout)
+        if oft:
+            if not net.parameters():
+                raise ValueError("No OFTv2 training targets")
+            if oftv2_init_weights:
+                n = net.load_trainable(oftv2_init_weights)
+                logger.info(f"[OFTv2] initialized {n} rotations from {oftv2_init_weights}; fresh optimizer/EMA/schedule")
     def render_bank():
         """The practice bank: the base model's own renders of the neutral prompt (adapter at 0, training adapter
         off, the speed LoRA on when it is loaded), decoded and re-encoded into training latents."""
@@ -2042,7 +2194,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         params, optimizer, opt_label = [], None, ftr.opt_label
     else:
         params = net.parameters()
-        logger.info((f"LoKR factor {lokr_factor}" if network_type == "lokr" else
+        logger.info((f"OFTv2 block size {oftv2_block_size}" if oft else f"LoKR factor {lokr_factor}" if network_type == "lokr" else
                      f"LoRA rank {network_dim} alpha {network_alpha:g}") +
                     f": {len(net.trainable_modules())} modules, {sum(p.numel() for p in params) / 1e6:.1f}M "
                     f"trainable params")
@@ -2073,6 +2225,24 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             _oargs = (_oargs + f" weight_decay={desc.optimizer_weight_decay:g}").strip()
         optimizer, opt_label = create_optimizer(optimizer_type, opt_params, learning_rate, _oargs,
                                                 eps_floor_8bit=desc.optimizer_eps_floor_8bit)
+    if oft:
+        from fizgig.oftv2.trainer import validate_optimizer_configuration
+        validate_optimizer_configuration(optimizer, optimizer_type)
+    if oft and "fallback" in opt_label:
+        raise RuntimeError("OFTv2 optimizer construction failed; refusing fallback")
+    if oft:
+        from fizgig.oftv2.trainer import contract, file_identity, dataset_identity
+        oft_contract = contract(net, base=file_identity(dit_path), dataset=file_identity(dataset_config, content=True),
+                                dataset_cache=dataset_identity(group), steps_per_epoch=steps_per_epoch, epochs=max_train_epochs, batch_size=bsz,
+                                accum=int(gradient_accumulation_steps or 1), precision=precision, swap=blocks_to_swap,
+                                optimizer=optimizer_type.lower(), optimizer_args=_oargs, lr=learning_rate,
+                                ema=float(ema_decay or 0), scheduler=lr_scheduler, warmup=lr_warmup_steps,
+                                cycles=lr_scheduler_num_cycles, power=lr_scheduler_power, seed=seed,
+                                max_grad_norm=max_grad_norm, masked=bool(masked_training), mask_floor=mask_floor,
+                                caption_dropout=caption_dropout, min_t=min_timestep, max_t=max_timestep,
+                                family_options=dict(family_options or {}), folder_repeats=folder_repeats,
+                                multi_caption=bool(multi_caption), loader=oftv2_loader, attention=oftv2_attention,
+                                deterministic=bool(oftv2_deterministic), **r4b)
     if owns_its_rate(optimizer):        # Automagic v3 sets its own rate: the watcher and schedulers stand down
         if adaptive_lr:
             logger.info("[adaptive_lr] ignored - the optimizer sets its own learning rate")
@@ -2115,7 +2285,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     if resume_state_dir:
         _fresh_lrs = [g["lr"] for g in optimizer.param_groups] if optimizer is not None else []
         start_epoch, global_step, meta = _load_state(resume_state_dir, net, optimizer, device, arch,
-                                                     untagged_own=desc.resumes_untagged_states, driver=driver)
+                                                     untagged_own=desc.resumes_untagged_states, driver=driver,
+                                                     oft_contract=oft_contract, ema=ema)
         if global_step is None:
             global_step = start_epoch * steps_per_epoch
         elif int(meta.get("batch_size", 1)) != bsz:
@@ -2126,7 +2297,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             global_step = start_epoch * steps_per_epoch
         if adaptive:
             adaptive.load_state_dict(meta.get("adaptive_lr_state"))
-        if (optimizer is not None and meta.get("own_state") and not meta.get("fresh_optimizer")
+        if (not oft and optimizer is not None and meta.get("own_state") and not meta.get("fresh_optimizer")
                 and not owns_its_rate(optimizer)):
             resume_lr(optimizer, _fresh_lrs, meta, box_learning_rate, adaptive)
         if ema is not None and meta["own_state"] and os.path.exists(os.path.join(resume_state_dir, "ema.pt")):
@@ -2159,7 +2330,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     elif int(gradient_accumulation_steps or 1) > 1:
         logger.info("[grad_accum] off for sliders: each step already backpropagates both ends")
     scheduler = None
-    if ftr is None and not adaptive and not owns_its_rate(optimizer):
+    if ftr is None and not adaptive and (not owns_its_rate(optimizer) or (oft and optimizer_type.lower() == "prodigy")):
         scheduler = _step_scheduler(optimizer, lr_scheduler, lr_warmup_steps, updates_per_epoch * max_train_epochs,
                                     lr_scheduler_num_cycles, lr_scheduler_power)
         import warnings
@@ -2167,8 +2338,12 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             # a resume moves the schedule to where the run paused before the first optimizer step, on purpose;
             # PyTorch's "lr_scheduler.step() before optimizer.step()" warning is for training loops, not this
             warnings.filterwarnings("ignore", message=r"Detected call of `lr_scheduler\.step\(\)` before")
-            for _ in range(start_epoch * updates_per_epoch if accum > 1 else global_step):
-                scheduler.step()
+            if oft and resume_state_dir:
+                from fizgig.oftv2.trainer import restore_schedule
+                restore_schedule(scheduler, optimizer, meta)
+            else:
+                for _ in range(start_epoch * updates_per_epoch if accum > 1 else global_step):
+                    scheduler.step()
 
     last_prompt = [None]
     slider_history = []                     # [{epoch, prompts, guidance}] - each live change, for the saved metadata
@@ -2245,6 +2420,12 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                    "ss_architecture": arch, "ss_epoch": str(epoch),
                    "ss_optimizer": opt_label, "ss_learning_rate": f"{learning_rate:g}",
                    "ss_training_adapter": os.path.basename(training_adapter) if training_adapter else "none"})
+        if oft:
+            md.pop("ss_network_dim", None)
+            md.pop("ss_network_alpha", None)
+            md["ss_oftv2_block_size"] = str(oftv2_block_size)
+            md["ss_oftv2_runtime"] = json.dumps(dict(source_dtype_counts=provenance["source_dtype_counts"], precision=precision,
+                activation=oftv2_activation if precision == "int8" else "bf16", compute=oftv2_compute, options=r4b), sort_keys=True)
         if context_lora_path:
             md.update({"ss_context_lora": os.path.basename(context_lora_path),
                        "ss_context_lora_strength": str(context_lora_strength)})
@@ -2291,8 +2472,9 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             _reso = getattr(_ds[0], "resolution", None) if _ds else None
             _spec = {
                 "family": desc.key, "finetune": bool(finetune),
-                "network": {"type": network_type, "rank": int(network_dim), "alpha": float(network_alpha),
-                            "lokr_factor": int(lokr_factor) if network_type == "lokr" else None},
+                "network": ({"type": "oftv2", "block_size": oftv2_block_size} if oft else
+                            {"type": network_type, "rank": int(network_dim), "alpha": float(network_alpha),
+                             "lokr_factor": int(lokr_factor) if network_type == "lokr" else None}),
                 "optimizer": {"type": str(optimizer_type), "learning_rate": float(learning_rate),
                               "adaptive_lr": bool(adaptive_lr),
                               "adaptive_lr_min": float(adaptive_lr_min) if adaptive_lr else None,
@@ -2328,10 +2510,19 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         if ftr is not None:
             ftr.save(path, epoch)
             return
+        if oft:
+            from fizgig.oftv2.trainer import check_rotation_health
+            logger.info(f"[OFTv2] raw rotation diagnostics: {check_rotation_health(net)}")
+            if ema is not None:
+                raw_path = os.path.splitext(path)[0] + "-raw.safetensors"
+                net.save(raw_path, {**metadata(epoch), "oftv2_weights": "raw"})
+                logger.info(f"[save] {raw_path}")
         if ema is not None:
             ema.swap_in()
         try:
-            net.save(path, metadata(epoch))
+            if oft:
+                logger.info(f"[OFTv2] export rotation diagnostics: {check_rotation_health(net)}")
+            net.save(path, {**metadata(epoch), "oftv2_weights": "ema" if ema is not None else "raw"} if oft else metadata(epoch))
         finally:
             if ema is not None:
                 ema.swap_out()
@@ -2355,8 +2546,19 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 if parked:
                     torch.cuda.empty_cache()
                     logger.info(f"[preview] {len(parked)} optimizer tensors parked on CPU for the preview")
-            _previews(epoch)
+            if oft:
+                import random
+                py_state = random.getstate()
+                try:
+                    with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+                        _previews(epoch)
+                finally:
+                    random.setstate(py_state)
+            else:
+                _previews(epoch)
         except Exception as exc:
+            if oft:
+                raise RuntimeError("OFTv2 preview failed; stop safely and resume the last saved epoch") from exc
             previews_off[0] = True
             logger.warning(f"[previews] the epoch {epoch} preview failed ({type(exc).__name__}: {str(exc)[:200]}) - "
                            f"previews are off for the rest of this run; training continues", exc_info=True)
@@ -2371,7 +2573,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     def _preview_due(done):
         """This epoch previews, by the launch cadence or the live override's (the Samples tab, changed mid-run)."""
         every, until, after = sample_every_n_epochs, sample_until_epoch, sample_every_n_epochs_after
-        ov = _read_sample_override(output_dir)
+        ov = None if oft else _read_sample_override(output_dir)
         if ov:
             every = ov["every"] if ov.get("every") else every
             until = ov["until"] if ov.get("until") is not None else until
@@ -2388,7 +2590,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         base_strength = (speed_desc.strength if speed_lora_strength is None else speed_lora_strength) \
             if speed_now is not None else 0
         strength_now = base_strength
-        ov = _read_sample_override(output_dir)
+        ov = None if oft else _read_sample_override(output_dir)
         if ov and slider:       # a slider preview is its own prompt across strengths: an override never applies
             logger.info("[sample override] ignored - slider previews always show the slider's own prompt")
             ov = None
@@ -2526,7 +2728,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             last_prompt[0] = prompts[-1] if prompts else None
             _record_prompts(sample_dir, output_name, epoch, prompts)
             return
-        hp = _helper_previews(output_dir) if not (slider or ref_latents or finetune) else None
+        hp = _helper_previews(output_dir) if not (oft or slider or ref_latents or finetune) else None
         compare = None  # Check picture: this round renders here too, and the helper's is compared with it
         if hp and hp.get("compare") and hp["compare"] == compared[0]:
             hp = {**hp, "compare": 0}                   # that request was this run's already
@@ -2731,11 +2933,15 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         A pause needs it (required=True), so there the second failure stops the run."""
         for attempt in (1, 2):
             try:
+                if oft:
+                    from fizgig.oftv2.trainer import check_rotation_health
+                    check_rotation_health(net)
                 _save_state(output_dir, output_name, net, optimizer, epoch=epoch, global_step=global_step,
                             arch_id=arch, ema=ema,
                             extra={"learning_rate": box_learning_rate,
                                    **({"adaptive_lr_state": adaptive.state_dict()} if adaptive else {}),
-                                   **({"batch_size": bsz} if bsz > 1 else {})})
+                                   **({"batch_size": bsz} if bsz > 1 else {}),
+                                   **({"oftv2": oft_contract, "oftv2_scheduler": scheduler.state_dict()} if oft else {})})
                 return True
             except (OSError, RuntimeError) as e:
                 if attempt == 2 and required:
@@ -2918,8 +3124,17 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             pending = 0                    # every parameter already stepped from its own gradient hook
             lr_acc.clear()
             return
+        if oft:
+            # A nonfinite gradient is fatal even when clipping is disabled.
+            if any(p.grad is None for p in params):
+                raise RuntimeError("Missing OFTv2 gradient")
+            if 0 < pending < accum:
+                for p in params:
+                    p.grad.mul_(accum / pending)
+            if not max_grad_norm:
+                torch.nn.utils.clip_grad_norm_(params, float("inf"), error_if_nonfinite=True)
         if max_grad_norm:
-            pre = torch.nn.utils.clip_grad_norm_(params, max_grad_norm)
+            pre = torch.nn.utils.clip_grad_norm_(params, max_grad_norm, error_if_nonfinite=oft)
             _later(_gn_done, gn=pre, clip=bool(adaptive is not None and adaptive.clip_signal))   # read next step
         m = sum(lr_acc) / len(lr_acc) if lr_acc else 1.0
         lr_acc.clear()
@@ -2930,7 +3145,13 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             held = [g["lr"] for g in optimizer.param_groups]        # Adam is invariant to a constant on the gradient)
             for g in optimizer.param_groups:
                 g["lr"] = g["lr"] * m
+        _prod_k = optimizer.param_groups[0].get("k") if oft and optimizer_type.lower() == "prodigy" else None
         optimizer.step()
+        if oft and oftv2_generator_cap:
+            for rotation in net.unique_oftv2_adapters().values():
+                rotation.project_generator(oftv2_generator_cap)
+        if _prod_k is not None and optimizer.param_groups[0]["k"] != _prod_k + 1:
+            raise RuntimeError("OFTv2 Prodigy did not advance its update counter")
         if m != 1.0:
             for g, lr in zip(optimizer.param_groups, held):
                 g["lr"] = lr
@@ -3081,7 +3302,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     def _share_ok():
         # gradient_checkpointing off (or partly): a big card planned this run without it, and a helper trains with it - the halves
         # would differ, so no share (set a helper to share before the run starts and it keeps checkpointing)
-        return (not (slider or ftr is not None or dop_cond) and watch.watch is None and optimizer is not None
+        return (not (oft or slider or ftr is not None or dop_cond) and watch.watch is None and optimizer is not None
                 and gradient_checkpointing and not gc_off_blocks)
 
     def _worker_epochs():
@@ -3110,7 +3331,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         # what keeps this run's previews on this GPU (a helper renders a normal LoRA run's only), for the web UI to say
         # (previews on the family's preview checkpoint go to the helper too, since #339)
         _pv_off = ("a slider's previews" if slider else "an edit LoRA's previews" if ref_latents else
-                   "a fine-tune's previews" if finetune else "")
+                   "a fine-tune's previews" if finetune else "OFTv2 previews" if oft else "")
         _write_json(os.path.join(output_dir, HELPER_PREVIEWS_OFF), {"run": output_name, "launch": _launch, "why": _pv_off})
         if _pv_off and _helper_previews(output_dir):
             logger.info(f"[helpers] this run's previews render on this GPU: helpers don't render {_pv_off} yet")
@@ -3157,6 +3378,10 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             face_phase["on"] = epoch % (_face_cyc[0] + _face_cyc[1]) < _face_cyc[0]   # ones, repeating from epoch 1
             logger.info(f"[face boost] epoch {epoch + 1}: " + ("boosted" if face_phase["on"] else "normal (no boost)"))
         shared_epoch.value = epoch + 1
+        if oft:
+            # Independent deterministic per-epoch noise and sampler streams, including after resume.
+            gen.manual_seed(seed + epoch)
+            oft_order_gen.manual_seed(seed + 100003 + epoch)
         driver.begin_epoch(epoch + 1 + (ftr.epochs_done if ftr is not None else 0))   # a continued fine-tune counts on
         if share_worker and epoch + 1 == int(share_now[0]["epoch"]):   # a round's first epoch: the lead's LoRA
             _sj = share_now[0]
@@ -3421,6 +3646,14 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     + (f"({automagic4_detail(optimizer)})  " if automagic4_detail(optimizer) else "")
                     + (f"({group_rates(optimizer)})  " if optimizer is not None and group_rates(optimizer) else "") +
                     f"peak VRAM {torch.cuda.max_memory_reserved() / 1024 ** 3:.1f} GB")
+        if oft:
+            from fizgig.modules import int8_train as _oft_i8
+            free, total = torch.cuda.mem_get_info(device)
+            logger.info("[OFTv2] epoch memory: %s", json.dumps({
+                "int8_fallback_calls": _oft_i8._FALLBACK_COUNT,
+                "epoch": epoch + 1, "peak_allocated_bytes": torch.cuda.max_memory_allocated(device),
+                "peak_reserved_bytes": torch.cuda.max_memory_reserved(device),
+                "device_used_at_epoch_end_bytes": total - free, "device_total_bytes": total}))
         steplog.flush()
         if share_worker and epoch + 1 < int((share_now[0].get("epochs") or [share_now[0]["epoch"]])[-1]):
             continue                         # a round of several epochs: the LoRA goes back after its last
@@ -3532,6 +3765,9 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     # the last epoch under its number too (#176): a resumed run that extends this one ends on the same plain name, and
     # without a numbered copy that epoch would be overwritten and lost
     shutil.copyfile(final, os.path.join(output_dir, f"{output_name}-{max_train_epochs:06d}.safetensors"))
+    if oft and ema is not None:
+        shutil.copyfile(os.path.splitext(final)[0] + "-raw.safetensors",
+                        os.path.join(output_dir, f"{output_name}-{max_train_epochs:06d}-raw.safetensors"))
     if save_state_on_train_end:
         state(max_train_epochs)
     logger.info(f"Training complete -> {final}")
@@ -3552,7 +3788,19 @@ def setup_parser():
     p.add_argument("--send_only_swap", action="store_true", default=False,
                    help="stream frozen base weights host -> device into a ring buffer without copying back")
     p.add_argument("--network_dim", type=int, default=32)
-    p.add_argument("--network_type", default="lora", choices=("lora", "lokr"))
+    p.add_argument("--network_type", default="lora", choices=("lora", "lokr", "oftv2"))
+    p.add_argument("--oftv2_block_size", type=int, choices=(8, 16, 32, 64), default=16)
+    p.add_argument("--oftv2_loader", choices=("stream", "standard"), default="stream")
+    p.add_argument("--oftv2_attention", choices=("auto", "math", "flash", "cudnn", "efficient"), default="auto")
+    p.add_argument("--oftv2_deterministic", action="store_true")
+    p.add_argument("--oftv2_activation", choices=("int8", "bf16"), default="int8", help="INT8 weight activation path: int8=W8A8, bf16=W8A16")
+    p.add_argument("--oftv2_compute", choices=("bf16", "fp32"), default="bf16")
+    p.add_argument("--oftv2_scaled", action="store_true")
+    p.add_argument("--oftv2_targets", choices=("full", "attention"), default="full")
+    p.add_argument("--oftv2_shared_qkv", action="store_true")
+    p.add_argument("--oftv2_dropout", type=float, default=0.)
+    p.add_argument("--oftv2_generator_cap", type=float, default=0.)
+    p.add_argument("--oftv2_init_weights", help="OFTv2 raw/EMA export; new optimizer, EMA and schedule")
     p.add_argument("--preview_lora", default=None,
                    help="a LoRA on previews of the training model only, never in training (MOSS-Image's SFT look "
                         "LoRA); a file not there yet is picked up at a later preview")
@@ -3769,6 +4017,11 @@ def main():
     train_family(
         a.family, a.dit, a.dataset_config, a.output_dir, a.output_name, precision=a.precision,
         blocks_to_swap=a.blocks_to_swap, send_only_swap=a.send_only_swap, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
+        oftv2_block_size=a.oftv2_block_size, oftv2_init_weights=a.oftv2_init_weights,
+        oftv2_loader=a.oftv2_loader, oftv2_attention=a.oftv2_attention, oftv2_deterministic=a.oftv2_deterministic,
+        oftv2_activation=a.oftv2_activation, oftv2_compute=a.oftv2_compute, oftv2_scaled=a.oftv2_scaled,
+        oftv2_targets=a.oftv2_targets, oftv2_shared_qkv=a.oftv2_shared_qkv, oftv2_dropout=a.oftv2_dropout,
+        oftv2_generator_cap=a.oftv2_generator_cap,
         log_per_image_loss=a.log_per_image_loss, per_image_lr=a.per_image_lr, auto_recaption=a.auto_recaption,
         training_maps=a.training_maps, training_maps_images=a.training_maps_images,
         warmup_look_outliers=a.warmup_look_outliers, trigger_word=a.trigger_word, trigger_position=a.trigger_position,

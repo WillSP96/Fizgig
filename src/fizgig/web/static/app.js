@@ -983,6 +983,10 @@ async function refreshState() {
     row.querySelectorAll("[data-part]").forEach((p) => { p.style.display = hidden.has(p.dataset.part) ? "none" : ""; });
     // single choices greyed in a row of pills (Fizgig LoRA Isolation with one subject)
     const off = ((S.state.disabled_choices || {})[k]) || {};       // {choice: why}, the why on hover
+    row.querySelectorAll("select option").forEach((o) => {
+      if (o.value in off) { o.disabled = true; o.dataset.choiceOff = "1"; o.title = off[o.value]; }
+      else if (o.dataset.choiceOff) { o.disabled = false; delete o.dataset.choiceOff; o.title = ""; }
+    });
     row.querySelectorAll(`input[type="radio"][name="f_${k}"]`).forEach((rb) => {
       if (rb.value in off) rb.disabled = true;
       const lab = rb.closest("label");
@@ -2625,8 +2629,9 @@ function runSummary() {
   const first = (x) => String(x == null ? "" : x).split(" (")[0];
   // a LoKR has a factor, not a rank (its rank and alpha boxes are hidden and unused); a slider is always a LoRA
   const lokr = /^LoKR/.test(String(v.NETWORK_TYPE || "")) && !yes("FAMILY_SLIDER");
-  const net = [lokr ? "LoKR" : "LoRA", lokr ? `factor ${v.LOKR_FACTOR || 8}` : v.NETWORK_DIM ? `rank ${v.NETWORK_DIM}` : "",
-    !lokr && v.NETWORK_ALPHA && v.NETWORK_ALPHA !== v.NETWORK_DIM ? `alpha ${v.NETWORK_ALPHA}` : "",
+  const oft = /^OFTv2/.test(String(v.NETWORK_TYPE || ""));
+  const net = [oft ? "OFTv2" : lokr ? "LoKR" : "LoRA", oft ? `block size ${v.OFTV2_BLOCK_SIZE || 16}` : lokr ? `factor ${v.LOKR_FACTOR || 8}` : v.NETWORK_DIM ? `rank ${v.NETWORK_DIM}` : "",
+    !oft && !lokr && v.NETWORK_ALPHA && v.NETWORK_ALPHA !== v.NETWORK_DIM ? `alpha ${v.NETWORK_ALPHA}` : "",
     yes("MASKED_TRAINING") ? "masked" : "", v.FAMILY_EMA && !/^off/i.test(v.FAMILY_EMA) ? `EMA ${first(v.FAMILY_EMA)}` : "",
     v.CAPTION_DROPOUT && !/^off/i.test(v.CAPTION_DROPOUT) ? `caption dropout ${first(v.CAPTION_DROPOUT)}` : ""];
   const spec = el("button", {class: "rs-spec", text: S.rsSpec ? "Hide full spec" : "{ } Full spec",

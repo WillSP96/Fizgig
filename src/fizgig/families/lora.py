@@ -176,7 +176,26 @@ class LoRALinear(nn.Module):
         self.adapters[name] = ad
         self.scales[name] = 1.0
 
+    def add_oftv2(self, block_size, *, shared=None, **rotation_options):
+        """Attach an input rotation to a frozen, unmixed Linear."""
+        from fizgig.oftv2.rotation import OFTv2Rotation
+        if self.adapters or any(p.requires_grad for p in self.base.parameters()):
+            raise RuntimeError("OFTv2 requires a frozen base and no other adapters")
+        dev = getattr(self, "home", None) or self._base_device()
+        if shared is not None and (shared.in_features != self.base.in_features or shared.block_size != block_size):
+            raise ValueError("Incompatible shared rotation")
+        self.adapters[TRAINABLE] = shared if shared is not None else OFTv2Rotation(self.base.in_features, block_size, device=dev, **rotation_options)
+        self.scales[TRAINABLE] = 1.0
+        self._oftv2 = True
+
+    # Retain the original gate harness entry point.
+    add_oftv2_probe = add_oftv2
+
     def forward(self, x):
+        if getattr(self, "_oftv2", False):
+            if len(self.adapters) != 1 or METER.on is not None:
+                raise RuntimeError("OFTv2 does not support mixed adapters or block metering")
+            return self.base(self.adapters[TRAINABLE](x, self.scales[TRAINABLE]))
         out = self.base(x)
         m = METER.on
         if m is not None and self._meter_block is not None and out.dim() >= 2:
@@ -354,16 +373,41 @@ class FamilyLoRA:
         return w
 
     # ---- trainable ------------------------------------------------------------------------------
-    def add_trainable(self, rank, alpha, blocks=None, kind="lora", factor=8):
+    def add_trainable(self, rank, alpha, blocks=None, kind="lora", factor=8, oftv2_block_size=16, *,
+                      oftv2_compute="bf16", oftv2_scaled=False, oftv2_targets="full", oftv2_shared_qkv=False, oftv2_dropout=0.):
         """blocks: optional set of block ids to train (None = every target). kind "lokr": a Kronecker adapter per
         Linear (w1 about factor x factor, full w2); rank / alpha do not apply to it. The adapter is fp32 unless the
         description's trainable_dtype says otherwise (H3's old trainer trained its LoRA in bf16)."""
+        if kind not in ("lora", "lokr", "oftv2"):
+            raise ValueError(f"Unknown trainable adapter: {kind}")
+        if kind == "oftv2":
+            if self.desc.key != "moss_image":
+                raise ValueError("OFTv2 is supported only for MOSS-Image")
+            if any(w.adapters for w in self.wrapped.values()):
+                raise ValueError("OFTv2 cannot be combined with other adapters")
+            self.oftv2_block_size = oftv2_block_size
+            if oftv2_targets not in ("full", "attention"):
+                raise ValueError("Invalid OFTv2 target preset")
+            self.oftv2_options = dict(compute=oftv2_compute, scaled=bool(oftv2_scaled), targets=oftv2_targets,
+                                      shared_qkv=bool(oftv2_shared_qkv), dropout=float(oftv2_dropout))
+            shared_rotations = {}
         tdt = {"bf16": torch.bfloat16}.get(getattr(self.desc, "trainable_dtype", "fp32"), torch.float32)
         for full, w in self.wrapped.items():
             if full not in self.targets:
                 continue                    # extra Linears wrapped for a frozen file are never trained
             if blocks is None or self.driver.block_of(full) in blocks:
-                if kind == "lokr":
+                if kind == "oftv2":
+                    if not isinstance(w, LoRALinear):
+                        raise ValueError(f"OFTv2 requires Linear targets: {full}")
+                    leaf = full.rsplit(".", 1)[-1]
+                    if oftv2_targets == "attention" and leaf not in ("q", "k", "v", "o"):
+                        continue
+                    key = full.rsplit(".", 1)[0] if oftv2_shared_qkv and leaf in ("q", "k", "v") else None
+                    w.add_oftv2(oftv2_block_size, shared=shared_rotations.get(key) if key else None,
+                                compute=oftv2_compute, scaled=oftv2_scaled, dropout=oftv2_dropout)
+                    if key:
+                        shared_rotations[key] = w.adapters[TRAINABLE]
+                elif kind == "lokr":
                     w.add_lokr(TRAINABLE, True, factor, trainable_dtype=tdt)
                 else:
                     w.add(TRAINABLE, rank, alpha, True, trainable_dtype=tdt)
@@ -379,7 +423,8 @@ class FamilyLoRA:
             self.wrapped[full].scales[TRAINABLE] = base * float(m)
 
     def trainable_modules(self):
-        return nn.ModuleList([w.adapters[TRAINABLE] for w in self.wrapped.values() if TRAINABLE in w.adapters])
+        modules = [w.adapters[TRAINABLE] for w in self.wrapped.values() if TRAINABLE in w.adapters]
+        return nn.ModuleList(list(dict.fromkeys(modules)))
 
     def parameters(self):
         return [p for m in self.trainable_modules() for p in m.parameters()]
@@ -413,7 +458,10 @@ class FamilyLoRA:
         multiplied out and the LyCORIS scale rule (lycoris_scale_from_keys). A LoHa entry is
         ("loha", (w1_a, w1_b), (w2_a, w2_b), scale), the LyCORIS scale rule as for LoKR."""
         from safetensors.torch import load_file
-        sd = self.driver.convert_lora_state_dict(load_file(path))
+        sd = load_file(path)
+        if any(k.endswith(".oft_R.weight") for k in sd):
+            raise ValueError("OFTv2 files must be loaded by an OFTv2 trainer or compatible inference loader")
+        sd = self.driver.convert_lora_state_dict(sd)
         out = {}
         for key in sd:
             m = re.match(r"(.+)\.hada_w1_a$", key)
@@ -465,6 +513,8 @@ class FamilyLoRA:
     def add_file(self, path, name, strength=1.0):
         """Attach a LoRA file frozen under `name` on every Linear it adapts. Returns the number of Linears covered
         (0 = nothing in the file matches this model)."""
+        if getattr(self, "kind", None) == "oftv2":
+            raise ValueError("OFTv2 cannot be combined with frozen adapters")
         n = 0
         ar = {}
         for full, (kind, P, Q, scale) in self.read_file(path).items():
@@ -691,7 +741,25 @@ class FamilyLoRA:
         return sd, ranks
 
     # ---- save / load the trainable adapter (approved key format) --------------------------------
+    def oftv2_adapters(self):
+        from fizgig.oftv2.rotation import OFTv2Rotation
+        return {f"diffusion_model.{full}": w.adapters[TRAINABLE]
+                for full, w in self.wrapped.items() if TRAINABLE in w.adapters
+                and isinstance(w.adapters[TRAINABLE], OFTv2Rotation)}
+
+    def unique_oftv2_adapters(self):
+        seen = set()
+        result = {}
+        for k, m in self.oftv2_adapters().items():
+            if id(m) not in seen:
+                result[k] = m
+                seen.add(id(m))
+        return result
+
     def state_dict(self, dtype=torch.bfloat16):
+        if getattr(self, "kind", None) == "oftv2":
+            from fizgig.oftv2.serialization import adapter_tensors
+            return adapter_tensors(self.oftv2_adapters())
         sd = {}
         for full, w in self.wrapped.items():
             if TRAINABLE in w.adapters and isinstance(w.adapters[TRAINABLE], LoKR):
@@ -709,6 +777,10 @@ class FamilyLoRA:
         return sd
 
     def save(self, path, metadata=None, dtype=torch.bfloat16):
+        if getattr(self, "kind", None) == "oftv2":
+            from fizgig.oftv2.serialization import save_adapters
+            save_adapters(path, self.oftv2_adapters(), metadata=metadata)
+            return
         from safetensors.torch import save_file
         sd = self.state_dict(dtype)
         if self.desc.lora.save_fused:
@@ -718,8 +790,13 @@ class FamilyLoRA:
     @torch.no_grad()
     def load_trainable(self, path):
         """Restore the trainable adapter from a file saved by save(). Returns modules matched."""
+        if getattr(self, "kind", None) == "oftv2":
+            from fizgig.oftv2.serialization import load_adapters
+            return load_adapters(path, self.oftv2_adapters())
         from safetensors.torch import load_file
         sd = load_file(path)
+        if any(k.endswith(".oft_R.weight") for k in sd):
+            raise ValueError("Cannot restore OFTv2 weights into LoRA/LoKR")
         if self.desc.lora.save_fused:                # saved in the checkpoint's layout: back onto the split Linears
             sd = self.driver.convert_lora_state_dict(sd)
         n = 0

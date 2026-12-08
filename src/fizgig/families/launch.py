@@ -1183,6 +1183,8 @@ def train_command(desc, inputs, plan):
     """families/train.py. Model paths from the description's roles, training settings from the run's settings,
     previews from the sample settings. Preview prompt files and console lines go into `plan`."""
     st = inputs
+    from fizgig.oftv2 import gui as oft_gui
+    oft = oft_gui.selected(desc, st)
     cmd = [st["python"], os.path.join(st["repo_dir"], desc.train_script), "--family", desc.key,
            "--dit", _model(st, desc, "dit"),
            "--dataset_config", st["DATASET_CONFIG"],
@@ -1317,7 +1319,14 @@ def train_command(desc, inputs, plan):
         # caption repair re-encodes: an edit from the Captions tab or the per-image loss view during the run is
         # queued and re-encoded at the next epoch, loss-watch ticks or not (the trainer loads it only then)
         cmd += ["--text_encoder", _model(st, desc, "text_encoder")]
-    if ("lokr" in desc.network_types and str(st.get("NETWORK_TYPE", "")).startswith("LoKR")
+    if oft:
+        cmd += ["--network_type", "oftv2", "--oftv2_block_size", str(oft_gui.block_size(st)),
+                "--oftv2_loader", str(st.get("OFTV2_LOADER", "stream")), "--oftv2_attention", str(st.get("OFTV2_ATTENTION", "auto"))]
+        if st.get("OFTV2_DETERMINISTIC"):
+            cmd.append("--oftv2_deterministic")
+        if _s(st.get("OFTV2_INIT_WEIGHTS")):
+            cmd += ["--oftv2_init_weights", _s(st["OFTV2_INIT_WEIGHTS"])]
+    elif ("lokr" in desc.network_types and str(st.get("NETWORK_TYPE", "")).startswith("LoKR")
             and not slider_on(desc, st)):        # a slider is always a plain LoRA
         cmd += ["--network_type", "lokr", "--lokr_factor", str(st.get("LOKR_FACTOR", 8))]
     swap = swap_blocks(st.get("blocks_swap"))
@@ -1401,13 +1410,17 @@ def train_command(desc, inputs, plan):
 def _preview_flags(desc, st, plan, cmd):
     """The preview flags, and the prompt file they read (added to plan.files)."""
     sm = st.get("samples") or {}
+    from fizgig.oftv2 import gui as oft_gui
+    oft = oft_gui.selected(desc, st)
+    if oft:
+        sm = {**sm, "checkpoint": False, "strengths": [], "int8": False}
     out = []
     if not sm.get("enabled"):
         return out
     sp = desc.preview_speed()
     speed_path = (st.get("models") or {}).get(sp.pref_key, "") if sp and sp.pref_key else ""
     turbo_steps = None
-    if speed_path and os.path.exists(speed_path):
+    if not oft and speed_path and os.path.exists(speed_path):
         dflt = desc.preview_speed_defaults()[1]
         try:
             if desc.samples_turbo_pace:        # H3's row: N steps at M% (the Steps box is the plain-model count)
@@ -1541,7 +1554,7 @@ def _preview_flags(desc, st, plan, cmd):
                 if neg:
                     out += ["--sample_negative", neg]
         look = desc.preview_look()
-        if look is not None and st.get("FAMILY_PREVIEW_LOOK") and "--preview_checkpoint" not in out:
+        if not oft and look is not None and st.get("FAMILY_PREVIEW_LOOK") and "--preview_checkpoint" not in out:
             # on the training model's previews only; a file still downloading is picked up at a later preview
             out += ["--preview_lora", look_path(desc, st), "--preview_lora_strength", f"{desc.preview_look_strength:g}"]
     return out
@@ -1630,7 +1643,8 @@ def batch_auto(desc, inputs):
     dataset config says 1 (batch_size() reads Auto as 1) and the trainer raises it before the dataset is built."""
     if str(_s(inputs.get("BATCH_SIZE")) or "").strip().lower() != "auto" or not (desc.batch_training and desc.batch_auto):
         return False
-    return not (edit_on(desc, inputs) or slider_on(desc, inputs) or dop_on(desc, inputs)
+    from fizgig.oftv2 import gui as oft_gui
+    return not (oft_gui.selected(desc, inputs) or edit_on(desc, inputs) or slider_on(desc, inputs) or dop_on(desc, inputs)
                 or multi_person_on(desc, inputs))
 
 
@@ -1685,7 +1699,8 @@ def batch_size(desc, inputs):
         return 1
     if n <= 1 or not desc.batch_training:
         return 1
-    if edit_on(desc, inputs) or slider_on(desc, inputs) or dop_on(desc, inputs) \
+    from fizgig.oftv2 import gui as oft_gui
+    if oft_gui.selected(desc, inputs) or edit_on(desc, inputs) or slider_on(desc, inputs) or dop_on(desc, inputs) \
             or multi_person_on(desc, inputs):
         return 1
     return n
@@ -2082,7 +2097,49 @@ def start_problems(desc, inputs):
     from fizgig.families import checks
     v = inputs
     out = checks.learning_rate(v)
-    out += checks.network(v, lokr="lokr" in desc.network_types and str(v.get("NETWORK_TYPE", "")).startswith("LoKR"))
+    from fizgig.oftv2 import gui as oft_gui
+    if oft_gui.selected(desc, v):
+        if desc.key != "moss_image" or ft_on(desc, v) or slider_on(desc, v) or edit_on(desc, v):
+            out.append("OFTv2 requires MOSS-Image with Standard training kind.")
+        try:
+            oft_gui.block_size(v)
+        except ValueError as e:
+            out.append(str(e))
+        init = _s(v.get("OFTV2_INIT_WEIGHTS"))
+        if init and (not os.path.isfile(init) or not init.lower().endswith(".safetensors")):
+            out.append("OFTv2 initialization must be an existing .safetensors export.")
+        if init and _s(v.get("RESUME_TRAINING")):
+            out.append("Choose OFTv2 weight-only initialization OR Resume Training, not both.")
+        if precision_key(desc, v.get("FAMILY_PRECISION")) not in ("auto", "int8", "bf16"):
+            out.append("OFTv2 supports Auto, INT8 or BF16 only.")
+        if str(v.get("OPTIMIZER_TYPE", "")).lower() not in oft_gui.OPTIMIZERS:
+            out.append("Unsupported OFTv2 optimizer.")
+        if str(v.get("BATCH_SIZE") or "1").strip() != "1":
+            out.append("OFTv2 requires batch size 1.")
+        raw = _s(v.get("blocks_swap"))
+        if raw and not raw.lower().startswith("auto") and not re.fullmatch(r"[0-9]+(?:\s.*)?", raw):
+            out.append("OFTv2 Blocks Swap must be Auto or an integer 0–40.")
+        if any((v.get("ADAPTIVE_LR"), v.get("TRAINING_MAPS"), v.get("send_only_swap"),
+                v.get("CONTEXT_LORA_PATH"),
+                v.get("FAMILY_DOP"), v.get("FAMILY_MULTI_PERSON"), v.get("FAMILY_REG_ON"),
+                v.get("multi_caption"), any((v.get("loss_watch") or {}).values()),
+                stage_mp(desc, v), mask_prior(desc, v), v.get("FACE_BOOST"))):
+            out.append("OFTv2 incompatible settings remain enabled; reopen the Training form and disable them.")
+        resume = _s(v.get("RESUME_TRAINING"))
+        if resume:
+            try:
+                import json
+                with open(os.path.join(resume, "training_state.json"), encoding="utf-8") as fp:
+                    meta = json.load(fp)
+                saved = meta["oftv2"]["settings"]
+                if (v.get("OFTV2_LOADER", "stream"), v.get("OFTV2_ATTENTION", "auto"), bool(v.get("OFTV2_DETERMINISTIC"))) != (saved.get("loader", "standard"), saved.get("attention", "auto"), saved.get("deterministic", False)):
+                    out.append("OFTv2 resume requires the saved loader, attention backend and deterministic setting (older states: standard/auto/off).")
+                if (int(v.get("MAX_TRAIN_EPOCHS")) != saved["epochs"] or meta["epoch"] >= saved["epochs"]):
+                    out.append("OFTv2 full resume needs the original planned epochs and a non-final state; use weight-only initialization for a new schedule.")
+            except (OSError, ValueError, KeyError, TypeError):
+                out.append("OFTv2 resume requires a valid saved OFTv2 training state directory.")
+    else:
+        out += checks.network(v, lokr="lokr" in desc.network_types and str(v.get("NETWORK_TYPE", "")).startswith("LoKR"))
     out += checks.numbers(v)
     sm = v.get("samples") or {}
     if sm.get("enabled"):                # the Samples tab's boxes: "3,5" fell back to the default CFG with nothing said,

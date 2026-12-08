@@ -176,7 +176,7 @@ def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports
         dit = driver.load_dit(path, device)
         return dit, 0
     dit = None
-    if precision != "bf16" and hasattr(driver, "stream_dit") and _ram_short(driver, path):
+    if precision != "bf16" and hasattr(driver, "stream_dit") and (getattr(driver, "force_stream_load", False) or _ram_short(driver, path)):
         dit = _stream_load(driver, path, device, precision, swap)
     if dit is None:
         dit = driver.load_dit(path, "cpu" if (swap or precision != "bf16") else device)

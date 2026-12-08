@@ -1194,6 +1194,9 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
     values = dict(values or {})
     if resume:
         values["RESUME_TRAINING"] = resume
+        from fizgig.oftv2 import gui as oft_gui
+        if oft_gui.selected(desc, values):
+            values["OFTV2_INIT_WEIGHTS"] = ""  # internal continuation restores the raw saved state
     trig = folder_trigger(image_folder)
     if trig:                                         # the folder's own trigger word (Captions tab)
         values["CAPTION_TRIGGER_WORD"] = trig.rstrip(",").strip()
@@ -1897,6 +1900,11 @@ def _oom_recover(kind, stage_name, plan):
         return oom.step_down(desc, values, plan, max_swap, launch.precision_key,
                              {**launch.PRECISION_LABELS, **getattr(desc, "precision_labels", {})})
 
+    from fizgig.oftv2 import gui as oft_gui
+    if desc is not None and oft_gui.selected(desc, values):
+        append_log("OFTv2: automatic OOM recovery is disabled (strict resume and no NF4 fallback). "
+                   "Use the saved state with unchanged settings, or start a weight-only restart with a lighter plan.\n")
+        return False
     if stage_name != "Training" or desc is None or rec.get("source") != "web":
         d = {"do": "stop", "why": ""}            # a cache stage, or a run this server didn't start: advice only
     else:
@@ -1966,6 +1974,12 @@ def _continue_run(run_id, more="", queue_ok=True, values=None, raw_wait=False):
     if pt is None:
         return {"error": "Nothing to continue from: this run's saved state isn't there any more."}
     values = {k: v for k, v in (values or rec.get("values") or {}).items() if not str(k).startswith("__")}
+    from fizgig.oftv2 import gui as oft_gui
+    if oft_gui.selected(get_family(rec.get("family")), values):
+        if str(more or "").strip() and str(more).strip() != str(pt["of"]):
+            return {"error": "OFTv2 cannot extend a full-state schedule. Start a new run using Initialize OFTv2 weights."}
+        if pt["done"] >= pt["of"]:
+            return {"error": "OFTv2 finished its planned schedule. Start a new run using Initialize OFTv2 weights."}
     if str(more or "").strip():
         try:
             values[pt["key"]] = str(int(str(more).strip()))
@@ -2214,8 +2228,13 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     desc, inputs, plan = _plan(family_key, values, image_folder, resume, ft_continue, models)
     if plan.problems:
         return {"problems": plan.problems}
+    from fizgig.oftv2 import gui as oft_gui
+    if oft_gui.selected(desc, inputs):
+        values = {**values, **oft_gui.forced(desc, values)}
+        if resume:
+            values["OFTV2_INIT_WEIGHTS"] = ""
     lk = desc.preview_look() if desc is not None else None
-    if lk is not None and lk.fetch_on_use and (values or {}).get("FAMILY_PREVIEW_LOOK"):
+    if lk is not None and lk.fetch_on_use and (values or {}).get("FAMILY_PREVIEW_LOOK") and not oft_gui.selected(desc, inputs):
         # a run started with the SFT look ticked (from the queue, a script or a helper's lead) fetches it as the
         # Samples tab's tick does: the run picks it up at a preview once it's there
         _look_fetch(desc, values, launch.look_path(desc, {"models": {lk.pref_key: pref_path(load_prefs(), lk.pref_key)}}))
@@ -4676,6 +4695,8 @@ class Handler(BaseHTTPRequestHandler):
                 ck = desc.preview_checkpoint()
                 ckf = pref_path(prefs, ck[0].pref_key) if ck else ""
                 vals = b.get("values") or {}
+                from fizgig.oftv2 import gui as oft_gui
+                oft = desc.key == "moss_image" and oft_gui.selected(desc, vals)
                 lk = desc.preview_look()
                 lkf = launch.look_path(desc, {"models": {lk.pref_key: pref_path(prefs, lk.pref_key)}}) if lk else ""
                 dit = next((f.pref_key for f in desc.model_files if f.role == "dit"), "")
@@ -4686,7 +4707,7 @@ class Handler(BaseHTTPRequestHandler):
                                 checkpoint_file=bool(ckf and os.path.isfile(ckf)),
                                 base_file=pref_path(prefs, dit) if dit else "",
                                 checkpoint_path=ckf if ckf and os.path.isfile(ckf) else "",
-                                look_file=bool(lkf and os.path.isfile(lkf)), look_fetch=_look_fetch(desc, vals, lkf))
+                                look_file=bool(lkf and os.path.isfile(lkf)), look_fetch=("", None) if oft else _look_fetch(desc, vals, lkf))
                 if getattr(desc, "preview_small_card_option", 0):   # Faster, smaller previews: cards under 20 GB
                     vt = _stats["vram"][1]
                     if vt and vt / 1e9 >= 20.0 and "FAMILY_PREVIEW_SMALL" not in st["hidden"]:
@@ -4700,7 +4721,7 @@ class Handler(BaseHTTPRequestHandler):
                                               bool(vals.get("FAMILY_MULTI_PERSON")))
                     st["placeholders"] = mpn.pop("__placeholders", {})
                     st["notes"].update(mpn)
-                if desc.batch_training and "BATCH_SIZE" not in st["disabled"]:   # what the batch needs on this card
+                if oft or (desc.batch_training and "BATCH_SIZE" not in st["disabled"]):   # memory estimate
                     from fizgig.web import batch_plan
                     with _lock:
                         busy = _run["proc"] is not None and _run["proc"].poll() is None
@@ -4708,7 +4729,7 @@ class Handler(BaseHTTPRequestHandler):
                         BASE_DIR, "src")), prefs), busy=busy,
                         files=batch_plan.models(desc, lambda k: pref_path(prefs, k)))
                     if bn:
-                        st["notes"]["BATCH_SIZE"] = bn
+                        st["notes"]["BLOCKS_SWAP" if oft else "BATCH_SIZE"] = bn
                     st["pending"] = st.get("pending") or bpend
                     if str(vals.get("BATCH_SIZE") or "").strip().lower() == "auto":   # Auto: what it does on this card
                         st["notes"]["BATCH_SIZE"] = launch.batch_auto_note(
@@ -4942,11 +4963,14 @@ class Handler(BaseHTTPRequestHandler):
                 if last["state"] != "paused" or not last["resume"]:
                     return self.json({"error": "No paused run to resume."}, 400)
                 last["values"] = dict(last["values"] or {})
-                for k in _SIZE_KEYS:                     # Resume at the size the form has now: caches again first
+                from fizgig.oftv2 import gui as oft_gui
+                strict_oft = oft_gui.selected(get_family(last["family"]), last["values"])
+                for k in (() if strict_oft else _SIZE_KEYS):  # OFTv2 full resume keeps original resolution
                     if str(b.get(k) or "").strip():
                         last["values"][k] = str(b[k]).strip()
                 samples = b.get("samples") if isinstance(b.get("samples"), dict) else {}
-                for k in _RESUME_SAMPLE_KEYS:            # the previews as the Samples tab has them now
+                for k in (("SAVE_EVERY_N_EPOCHS", "SAVE_LATER", "SAVE_UNTIL_EPOCH", "SAVE_EVERY_AFTER") if strict_oft else _RESUME_SAMPLE_KEYS):
+                    # OFTv2 full resume cannot change LR, precision, swap, dataset size or previews.
                     if k in samples and samples[k] is not None and str(samples[k]).strip() != "":
                         last["values"][k] = samples[k]
                 if last["resume_mode"] == "ft":
