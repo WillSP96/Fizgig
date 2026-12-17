@@ -1,0 +1,16 @@
+{
+  "base_commit": "4b628a556d44d146ae9445dcaf8e8b18cdba7872",
+  "cpu_comparison_steps": 8,
+  "pytest": {
+    "passed": 1320,
+    "passed_subtests": 15,
+    "seconds": 230.15,
+    "skipped": 77,
+    "warnings": 28
+  },
+  "python": "3.12.3",
+  "source": "INTEGRATION_PROGRESS.md",
+  "system": "Linux",
+  "tested_commit": null,
+  "torch": "2.16.0+cpu"
+}

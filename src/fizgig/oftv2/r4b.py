@@ -26,7 +26,8 @@ def validate_options(oft, precision, swap, masked, prior, activation, compute, s
         raise ValueError('Shared QKV with independent dropout draws is not qualified')
     if activation == 'bf16' and precision != 'int8':
         raise ValueError('OFTv2 activation override applies only to explicit INT8 weights')
-    if changed and (precision == 'auto' or swap < 0):
+    production = compute == 'fp32' and not (shared or scaled or dropout or cap)
+    if changed and not production and (precision == 'auto' or swap < 0):
         raise ValueError('Experimental R4B settings require explicit precision and block swap; planner not calibrated')
     # Omit unchanged defaults to preserve legacy state contracts. A change must never silently disappear on resume.
     return changed

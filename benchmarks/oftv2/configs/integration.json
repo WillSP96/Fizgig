@@ -1,0 +1,35 @@
+{
+  "general": {
+    "batch_size": 1,
+    "caption_extension": ".txt",
+    "enable_bucket": false,
+    "num_repeats": 1,
+    "resolution": [
+      1024,
+      1024
+    ]
+  },
+  "references": [
+    {
+      "count": 3,
+      "group": "general",
+      "noise": 8,
+      "rows": 192,
+      "weight": 0.5
+    },
+    {
+      "count": 1,
+      "group": "related",
+      "noise": 8,
+      "rows": 64,
+      "weight": 1.0
+    }
+  ],
+  "training_log": {
+    "activations": "bf16",
+    "gpu": "NVIDIA GeForce RTX 3070 Ti",
+    "rotation": "fp32",
+    "swap": 40,
+    "weights": "int8"
+  }
+}

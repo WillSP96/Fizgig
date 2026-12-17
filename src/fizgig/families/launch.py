@@ -1223,8 +1223,9 @@ def train_command(desc, inputs, plan):
         # the tested recipe, always (Peter, 16 Oct 2026: every second step is proven, every step not needed): on half
         # the steps at twice the weight - the same preservation on average, about half the extra time (the weight
         # scales the DOP pass's loss, never the run's learning rate - its gradient joins the step's own)
-        every, weight = 2, 1.0
-        cmd += ["--dop", "--dop_weight", f"{weight * every:g}", "--dop_every", str(every)]
+        from fizgig.oftv2.reference_config import dop_settings
+        weight, every = dop_settings(st) if oft else (2.0, 2)
+        cmd += ["--dop", "--dop_weight", f"{weight:g}", "--dop_every", str(every)]
         if trig:
             cmd += ["--dop_trigger", ", ".join(trig), "--dop_class", ", ".join(cls)]
     if st.get("ADAPTIVE_LR") and desc.adaptive_lr and not ft_on(desc, st):   # a fine-tune trains at its own rate
@@ -1320,6 +1321,20 @@ def train_command(desc, inputs, plan):
         # queued and re-encoded at the next epoch, loss-watch ticks or not (the trainer loads it only then)
         cmd += ["--text_encoder", _model(st, desc, "text_encoder")]
     if oft:
+        compute = "fp32"
+        activation = "bf16" if precision_key(desc, st.get("FAMILY_PRECISION")) == "int8" else "int8"
+        # A queued command may be planned before its preceding epoch has written state.
+        resume = _s(st.get("RESUME_TRAINING"))
+        marker = os.path.join(resume, "training_state.json")
+        if resume and os.path.isfile(marker):
+            import json
+            with open(marker, encoding="utf-8") as source:
+                saved = json.load(source)["oftv2"]["settings"]
+            compute = saved.get("compute", "bf16")
+            activation = saved.get("activation", "int8")
+        cmd += ["--oftv2_compute", compute, "--oftv2_targets", st.get("OFTV2_TARGETS", "full")]
+        if activation == "bf16":
+            cmd += ["--oftv2_activation", "bf16"]
         cmd += ["--network_type", "oftv2", "--oftv2_block_size", str(oft_gui.block_size(st)),
                 "--oftv2_loader", str(st.get("OFTV2_LOADER", "stream")), "--oftv2_attention", str(st.get("OFTV2_ATTENTION", "auto"))]
         if st.get("OFTV2_DETERMINISTIC"):
@@ -1925,7 +1940,7 @@ def dop_on(desc, st):
 
 MASK_FLOORS = ("0 - not at all", "0.05", "0.1 (recommended)", "0.2", "0.3", "0.5")
 # masked prior preservation (OneTrainer's weight): outside the mask, the model's own picture at this weight
-MASK_PRIORS = ("Off", "0.5", "1", "2")
+MASK_PRIORS = ("Off", "0.25", "0.5", "1", "2")
 
 
 def no_photos(folder, include_subfolders=False):
@@ -2097,14 +2112,27 @@ def start_problems(desc, inputs):
     from fizgig.families import checks
     v = inputs
     out = checks.learning_rate(v)
+    from fizgig.oftv2 import reference_config
+    if desc.key == "moss_image":
+        try:
+            reference_config.validate_share(v.get("MOSS_LOWNOISE_PCT", ""))
+        except ValueError as error:
+            out.append(str(error))
     from fizgig.oftv2 import gui as oft_gui
     if oft_gui.selected(desc, v):
         if desc.key != "moss_image" or ft_on(desc, v) or slider_on(desc, v) or edit_on(desc, v):
             out.append("OFTv2 requires MOSS-Image with Standard training kind.")
         try:
             oft_gui.block_size(v)
-        except ValueError as e:
+            reference_config.banks(v)
+            if v.get("OFTV2_TARGETS", "full") not in ("full", "attention"):
+                out.append("Choose full or attention-only OFTv2 targets.")
+            if dop_on(desc, v):
+                reference_config.dop_settings(v)
+        except (OSError, ValueError) as e:
             out.append(str(e))
+        if v.get("FAMILY_REG_ON"):
+            out.append("Disable conventional regularisation for OFTv2. Use reference preservation instead.")
         init = _s(v.get("OFTV2_INIT_WEIGHTS"))
         if init and (not os.path.isfile(init) or not init.lower().endswith(".safetensors")):
             out.append("OFTv2 initialization must be an existing .safetensors export.")
@@ -2121,9 +2149,9 @@ def start_problems(desc, inputs):
             out.append("OFTv2 Blocks Swap must be Auto or an integer 0–40.")
         if any((v.get("ADAPTIVE_LR"), v.get("TRAINING_MAPS"), v.get("send_only_swap"),
                 v.get("CONTEXT_LORA_PATH"),
-                v.get("FAMILY_DOP"), v.get("FAMILY_MULTI_PERSON"), v.get("FAMILY_REG_ON"),
+                v.get("FAMILY_MULTI_PERSON"),
                 v.get("multi_caption"), any((v.get("loss_watch") or {}).values()),
-                stage_mp(desc, v), mask_prior(desc, v), v.get("FACE_BOOST"))):
+                stage_mp(desc, v), v.get("FACE_BOOST"))):
             out.append("OFTv2 incompatible settings remain enabled; reopen the Training form and disable them.")
         resume = _s(v.get("RESUME_TRAINING"))
         if resume:
@@ -2284,7 +2312,8 @@ def plan(desc, inputs):
     if folder and not os.path.isabs(folder):
         inputs["image_folder"] = os.path.abspath(folder)     # the subprocesses run from the Fizgig folder
     inputs["LORA_NAME"] = tidy_name(_s(inputs.get("LORA_NAME")))[0]
-    dop_swap = dop_automagic(desc, inputs)
+    from fizgig.oftv2 import gui as oft_gui
+    dop_swap = not oft_gui.selected(desc, inputs) and dop_automagic(desc, inputs)
     if dop_swap:                     # Automagic can't train with DOP (#364): the run's optimizer is AdamW, at the box's
         inputs["LEARNING_RATE"] = dop_adamw_rate(inputs)       # rate (or Adaptive LR's - left as ticked)
         inputs["OPTIMIZER_TYPE"] = DOP_OPTIMIZER[0]
@@ -2380,5 +2409,42 @@ def plan(desc, inputs):
             p.stages.append(Stage(f"Text Encoder Caching ({smp:g} MP)", cache_command(desc, inputs, "text", stage_cfg)))
         train += ["--stage_dataset_config", stage_cfg, "--stage_until", f"{stage_until(inputs):g}",
                   "--stage_blend", f"{STAGE_BLEND:g}"]
+    if oft_gui.selected(desc, inputs) and inputs.get("REFERENCE_ON"):
+        _reference_stages(desc, inputs, p, train)
     p.stages.append(Stage("Training", train))
     return p
+
+
+def _reference_stages(desc, inputs, plan, train):
+    import json
+    from pathlib import Path
+
+    from fizgig.oftv2.reference_config import banks, digest
+
+    root = Path(inputs.get("cache_root") or Path(inputs["DATASET_CONFIG"]).parent)
+    manifest = banks(inputs)
+    models = []
+    for role in ("vae", "text_encoder"):
+        path = Path(_model(inputs, desc, role)).resolve(strict=True)
+        models.append((str(path), path.stat().st_size, path.stat().st_mtime_ns))
+    config = Path(inputs["DATASET_CONFIG"])
+    general = plan.dataset_toml.split("[[datasets]]", 1)[0]
+    blocks = []
+    for bank in manifest:
+        identity = digest([1, bank["folder"], bank["rows"], general, models, option_tokens(desc, inputs)[1]])
+        folder = root / "moss_references" / identity
+        bank["cache"] = str(folder)
+        plan.dirs.append(str(folder))
+        blocks.append("[[datasets]]\nimage_directory = " + json.dumps(bank["folder"], ensure_ascii=False)
+                      + "\ncache_directory = " + json.dumps(str(folder), ensure_ascii=False))
+        plan.console.append(f"[references] {bank['group']}: {len(bank['rows'])} pictures, "
+                            f"{bank['count']} passes per 16 microbatches at weight {bank['weight']}.\n")
+    dataset = str(config.with_suffix(".references.toml"))
+    path = str(config.with_suffix(".references.json"))
+    plan.files.extend([(dataset, general + "\n".join(blocks)), (path, json.dumps(manifest))])
+    for stage, label in (("latents", "Cache Preparation"), ("text", "Text Encoder Caching")):
+        command = cache_command(desc, inputs, stage, dataset)
+        if "--skip_existing" not in command:
+            command.append("--skip_existing")
+        plan.stages.append(Stage(label + " (references)", command))
+    train.extend(["--reference_config", path])

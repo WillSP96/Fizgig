@@ -1,4 +1,4 @@
-"""Standalone OFTv2 proof of concept, not yet integrated with Fizgig.
+"""Block rotations for OFTv2.
 
 The unscaled five-term polynomial and row-vector convention match the
 inspected PEFT and ComfyUI-OFTv2 reference implementations (2026-12-02).
@@ -60,6 +60,19 @@ class OFTv2Rotation(nn.Module):
             raise ValueError('strength must be finite')
         if strength == 0:
             return x
+        if self.compute == "fp32":
+            # R6C-C R2: form R-I directly so diagonal corrections survive rounding.
+            with torch.autocast(device_type=x.device.type, enabled=False):
+                q = self.skew()
+                q2 = q @ q
+                eye = torch.eye(self.block_size, device=q.device, dtype=q.dtype)
+                delta = 2 * q + q2 @ (2 * eye + 2 * q + q2)
+                if self.training and torch.is_grad_enabled() and self.dropout:
+                    keep = torch.rand((self.num_blocks, 1, 1), device=q.device) >= self.dropout
+                    delta = delta * keep
+                blocks = x.float().reshape(-1, self.num_blocks, self.block_size).transpose(0, 1)
+                change = torch.bmm(blocks, delta).transpose(0, 1).reshape_as(x)
+                return (x.float() + strength * change).to(x.dtype)
         r = self.rotation()
         if self.training and torch.is_grad_enabled() and self.dropout:
             # Full block dropout, no inverted rescaling; checkpoint RNG is preserved.

@@ -21,6 +21,8 @@ self.settings defaults, and a family's first preset is applied over them on a fi
 import os
 
 from fizgig.families import launch
+from fizgig.oftv2 import gui as oft_gui
+from fizgig.oftv2 import reference_config
 
 ADAPTIVE_MIN = ("1e-5", "5e-5", "1e-4", "2e-4", "3e-4")
 ADAPTIVE_MAX = ("1e-4", "2e-4", "3e-4", "4e-4")
@@ -28,7 +30,6 @@ MEGAPIXELS = ("0.25", "0.37", "0.5", "0.75", "1.0", "1.05", "1.5", "2.0", "2.4",
 SWAP = ("Auto (detect from GPU)", "0  (No swap — 16GB fp8 / 24GB bf16)", "4  (Light — 14GB fp8 / 20GB bf16)",
         "8  (Moderate — 12GB fp8 / 16GB bf16)", "12 (Aggressive — 10GB fp8 / 12GB bf16)", "16 (Max — 8GB fp8 / 10GB bf16)",
         "1", "2", "3", "5", "6", "7", "9", "10", "11", "13", "14", "15")        # the desktop's Blocks Swap list
-from fizgig.oftv2 import gui as oft_gui
 
 NETWORK_TYPES = {"lora": "LoRA (standard)", "lokr": "LoKR (Kronecker)", "oftv2": oft_gui.LABEL}
 EMA = ("Off", "0.98 (recommended)", "0.99 (stronger)", "0.995 (long runs only)")
@@ -48,7 +49,7 @@ CAPTION_DROPOUTS = ("Off", "0.05", "0.10 (strong)")
 # first row is, its rows side by side, their hints behind its ?
 ROW_GROUPS = (
     ("lr", "Learning rate", ("LEARNING_RATE", "ADAPTIVE_LR", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX")),
-    ("network", "Network", ("NETWORK_TYPE", "NETWORK_DIM", "NETWORK_ALPHA", "LOKR_FACTOR", "OFTV2_BLOCK_SIZE", "OFTV2_INIT_WEIGHTS", "OFTV2_LOADER", "OFTV2_ATTENTION", "OFTV2_DETERMINISTIC")),
+    ("network", "Network", ("NETWORK_TYPE", "NETWORK_DIM", "NETWORK_ALPHA", "LOKR_FACTOR", "OFTV2_BLOCK_SIZE", "OFTV2_TARGETS", "OFTV2_INIT_WEIGHTS", "OFTV2_LOADER", "OFTV2_ATTENTION", "OFTV2_DETERMINISTIC")),
     ("length", "Length", ("MAX_TRAIN_EPOCHS", "SEED")),
     ("size", "Picture size", ("DATASET_MEGAPIXELS", "CLIP_MEGAPIXELS", "STAGE_MP", "STAGE_UNTIL")),
     ("context", "Context LoRA", ("CONTEXT_LORA_PATH", "CONTEXT_LORA_STRENGTH")),
@@ -84,6 +85,7 @@ def caption_dropout_share(label):
 
 # the desktop app's self.settings defaults (lora_trainer_gui.py), for the keys these forms carry
 DEFAULTS = {
+    **reference_config.DEFAULTS,
     "LORA_NAME": "", "LEARNING_RATE": "4e-4", "LORA_LR_RATIO": "1", "NETWORK_DIM": "4", "NETWORK_ALPHA": "4",
     "NETWORK_TYPE": "LoRA (standard)", "LOKR_FACTOR": "8", "OFTV2_BLOCK_SIZE": "16", "OFTV2_INIT_WEIGHTS": "", "OFTV2_LOADER": "stream", "OFTV2_ATTENTION": "auto", "OFTV2_DETERMINISTIC": False, "MAX_TRAIN_EPOCHS": "12", "SAVE_EVERY_N_EPOCHS": "1",
     "SAVE_LATER": False, "SAVE_UNTIL_EPOCH": "10", "SAVE_EVERY_AFTER": "1",
@@ -384,6 +386,8 @@ def form(desc):
         params += [_row("OFTV2_BLOCK_SIZE", "OFTv2 block size", "choice",
                         "16 is the tested starting size. 8 and 32 passed synthetic tests; 64 is unqualified.",
                         ("8", "16", "32", "64")),
+                   _row("OFTV2_TARGETS", "OFTv2 target modules", "choice",
+                        "Full includes attention and feed-forward layers. Q, K and V rotate independently.", ("full", "attention")),
                    _row("OFTV2_INIT_WEIGHTS", "Initialize OFTv2 weights (optional)", "path",
                         "Raw or EMA OFTv2 export from this trainer, same targets/block size. Fresh optimizer, schedule and EMA; works across resolutions. Leave empty for full Resume Training.",
                         upload=True, start="lora", accept=".safetensors"),
@@ -511,7 +515,18 @@ def form(desc):
                       "the model as it was, so the model's own man (or woman ...) is what stays. Empty, the trigger "
                       "word is just left out of them.\n"
                       "Fizgig LoRA Isolation: the box shows what Fizgig found. Type over it only if that is wrong."))],
-        # how often and how strongly the trigger-free pass runs is the tested recipe (every second step, x2): no control
+        *([_row("OFTV2_DOP_WEIGHT", "DOP weight", hint="Weight per trigger-free pass."),
+           _row("OFTV2_DOP_EVERY", "DOP interval (microbatches)", hint="One additional pass every N microbatches."),
+           _row("REFERENCE_ON", "Preserve reference predictions", "check",
+                "Match the frozen model on captioned images. Each pass adds a student prediction and, on a cache miss, a teacher prediction. Conventional regularisation is incompatible.",
+                fold="references", fold_label="Reference preservation", fold_on="REFERENCE_ON"),
+           *[row for group in ("GENERAL", "RELATED") for row in (
+               _row(f"REFERENCE_{group}_DIR", group.title() + " references", "folder",
+                    "Optional folder of images with matching captions. Use captions without the trigger.", fold="references"),
+               _row(f"REFERENCE_{group}_WEIGHT", group.title() + " weight", fold="references"),
+               _row(f"REFERENCE_{group}_COUNT", group.title() + " passes per 16 microbatches", fold="references"))],
+           _row("REFERENCE_NOISE", "Noise realizations per image", hint="Cached as needed. See the training log for hits and misses.", fold="references")]
+          if "oftv2" in desc.network_types else []),
         # last, under everything that changes them: what training will use, per subject (one of its own captions)
         *[_row(f"_subject{n}_as", f"Subject {n} - what training will use", "note", hint_labels=True)
           for n in ((1, 2, 3, 4) if desc.multi_concept else (1,))],
@@ -920,9 +935,9 @@ def turbo_ticked_off(desc, values):
 
 NOT_IN_PRESETS = ("FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON", "FAMILY_PREVIEW_SMALL", "FAMILY_TURBO_STEPS", "FAMILY_TURBO_PACE", "CACHE_SAMPLE_MODEL",
                   "FAMILY_PREVIEW_LOOK",
-                  "RESUME_TRAINING", "OFTV2_INIT_WEIGHTS", "CAPTION_TRIGGER_WORD")     # the trigger word is the training folder's
+                  "RESUME_TRAINING", "REFERENCE_GENERAL_DIR", "REFERENCE_RELATED_DIR", "OFTV2_INIT_WEIGHTS", "CAPTION_TRIGGER_WORD")     # the trigger word is the training folder's
 # boxes a preset can't put an unknown value in (the desktop's _STRICT_COMBO_KEYS): the current choice stays
-STRICT_CHOICES = ("OPTIMIZER_TYPE", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX", "LR_SCHEDULER", "NETWORK_TYPE", "OFTV2_BLOCK_SIZE", "OFTV2_LOADER", "OFTV2_ATTENTION")
+STRICT_CHOICES = ("OPTIMIZER_TYPE", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX", "LR_SCHEDULER", "NETWORK_TYPE", "OFTV2_BLOCK_SIZE", "OFTV2_TARGETS", "OFTV2_LOADER", "OFTV2_ATTENTION")
 LEGACY_AREAS = {"All Layers": "Full Model", "Identity Blocks": "Identity",
                 "Style+Composition Blocks": "Style+Composition", "Details Blocks": "Details"}
 
@@ -1705,8 +1720,16 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             for k in off:
                 notes.setdefault(k, BATCH_OFF)
     if oft:
+        if not values.get("FAMILY_DOP"):
+            hidden |= {"OFTV2_DOP_WEIGHT", "OFTV2_DOP_EVERY"}
+        if not values.get("REFERENCE_ON"):
+            hidden |= {k for k in reference_config.DEFAULTS if k.startswith("REFERENCE_") and k != "REFERENCE_ON"}
+        if values.get("FAMILY_REG_ON"):
+            notes["FAMILY_REG_ON"] = "Disable conventional regularisation before starting OFTv2."
         hidden |= oft_gui.HIDDEN - {"SAMPLE_ENABLED", "BATCH_SIZE", "COMPILE_BLOCKS", "ADAPTIVE_LR"}
         disabled |= {"BATCH_SIZE", "COMPILE_BLOCKS", "ADAPTIVE_LR", "SAMPLE_CHECKPOINT", "FAMILY_TURBO_ON", "FAMILY_PREVIEW_LOOK", "SAMPLE_STRENGTHS"}
+        if values.get("FAMILY_REG_ON"):
+            hidden.discard("FAMILY_REG_ON")
         hidden.discard("LEARNING_RATE")
         force.update(oft_force)
         if str(values.get("OPTIMIZER_TYPE", "")).lower() == "prodigy":
@@ -1725,6 +1748,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         if kind != "standard":
             notes["NETWORK_TYPE"] += " Switch Training kind to Standard LoRA before starting OFTv2."
     else:
+        hidden |= set(reference_config.DEFAULTS)
         hidden |= {"OFTV2_BLOCK_SIZE", "OFTV2_INIT_WEIGHTS"} | oft_gui.NUMERIC_KEYS
     return {"hidden": sorted(hidden), "disabled": sorted(disabled), "notes": notes, "kind": kind,
             "media": sorted(media), "turbo_file": bool(speed_file), "force": force, "actions": actions,
