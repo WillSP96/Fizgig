@@ -576,7 +576,10 @@ function cadenceRow(r, wrap) {
 // it as any entry; each mode remembers its own numbers while you switch between them
 function splitRow(r, wrap) {
   // a row without Split shows a split value (75:5:40) as a Slide that drops at once (75:5:40:5)
-  const modeOf = () => { const n = String(S.values[r.key] ?? "").split(":").length;
+  const moss = r.key === "MOSS_LOWNOISE_PCT";
+  const modeOf = () => {
+    if (moss && !String(S.values[r.key] ?? "").trim()) return "Native";
+    const n = String(S.values[r.key] ?? "").split(":").length;
     return (n === 4 || n === 5) && r.slide ? "Slide" : n === 3 ? (r.split ? "Split" : "Slide") : "Single"; };
   const partsOf = () => { const p = String(S.values[r.key] ?? "").split(":");
     return p.length === 3 && !r.split ? [...p, p[1]] : p; };
@@ -605,17 +608,36 @@ function splitRow(r, wrap) {
   const sTick = el("input", {type: "checkbox", onchange: write});
   const sFirstEcho = el("span");                   // "epoch at 30%": the lower of the two shares, as typed
   const sNth = el("span");                         // "every 2nd epoch": the box's ordinal ending
+  const summary = el("div", {class: "field-hint", "aria-live": "polite"});
   const refreshEcho = () => {
     const n = parseInt(sEvery.value, 10);
     sNth.textContent = isNaN(n) ? "th" : n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th";
     const a = parseFloat(sFirst.value), b = parseFloat(sRest.value);
+    if (moss) {
+      const hold = Number(sHold.value), end = Number(sBy.value);
+      const valid = [a, b].every(v => Number.isFinite(v) && v >= 0 && v <= 100)
+        && Number.isInteger(hold) && hold > 0 && Number.isInteger(end) && end >= hold;
+      const firstRefresh = end + n;
+      summary.textContent = valid ? a + "% through epoch " + hold + ", " + b + "% by epoch "
+        + Math.max(hold + 1, end) + "." + (sTick.checked && n > 0 && a !== b
+          ? " After the transition, " + Math.max(a, b) + "% except at epochs " + firstRefresh + ", "
+            + (firstRefresh + n) + "… (" + Math.min(a, b) + "% at half the scheduled learning rate)." : "") : "";
+    }
     sFirstEcho.textContent = `${isNaN(a) || isNaN(b) ? sRest.value : a <= b ? sFirst.value : sRest.value}${unit}`;
   };
   const pills = el("div", {class: "radio-row"});
-  for (const c of ["Single", ...(r.split ? ["Split"] : []), ...(r.slide ? ["Slide"] : [])]) {
+  if (moss) {
+    [one, sFirst, sHold, sRest, sBy, sEvery].forEach((input, i) => {
+      const name = ["Constant clean-end share (%)", "Initial clean-end share (%)", "Transition start epoch",
+        "Final clean-end share (%)", "Transition end epoch", "Refresh interval (epochs)"][i];
+      input.setAttribute("aria-label", name);
+      input.title = name;
+    });
+  }
+  for (const c of [...(moss ? ["Native"] : []), "Single", ...(r.split ? ["Split"] : []), ...(r.slide ? ["Slide"] : [])]) {
     pills.append(el("label", {class: "checkbox-label"}, el("input", {type: "radio", name: "split_" + r.key, value: c,
-      onchange: () => { onValue(r, c === "Split" ? mem.split.join(":") : c === "Slide" ? [...mem.slide,
-          ...(mem.every && mem.slideTick !== false ? [mem.every] : [])].join(":") : mem.single);
+      onchange: () => { onValue(r, c === "Native" ? "" : c === "Split" ? mem.split.join(":") : c === "Slide" ? [...mem.slide,
+          ...(mem.every && mem.slideTick !== false ? [mem.every] : [])].join(":") : (mem.single || (moss ? r.single : "")));
         show(); }}), " " + c));
   }
   const lineOne = el("div", {class: "cad-line"}, one, el("span", {text: r.suffix || ""}));
@@ -646,15 +668,16 @@ function splitRow(r, wrap) {
       const p = partsOf();
       mem.slide = p.slice(0, 4); [sFirst.value, sHold.value, sRest.value, sBy.value] = mem.slide;
       sTick.checked = p.length === 5;
+      mem.slideTick = sTick.checked;
       if (p.length === 5) mem.every = p[4];
       sEvery.value = mem.every || (r.slide || [])[4] || "3";
       sEvery.disabled = !sTick.checked;
       refreshEcho();
     }
-    else { one.value = S.values[r.key] ?? ""; mem.single = one.value; }
-    for (const [node, on] of [[lineOne, m === "Single"], [hintOne, m === "Single"], [lineSplit, m === "Split"],
+    else if (m !== "Native") { one.value = S.values[r.key] ?? ""; mem.single = one.value; }
+    for (const [node, on] of [[lineOne, m === "Single"], [hintOne, m === "Single" || m === "Native"], [lineSplit, m === "Split"],
                               [hintSplit, m === "Split"], [lineSlide, m === "Slide"], [lineRefresh, m === "Slide"],
-                              [altSlide, m === "Slide"], [hintSlide, m === "Slide"]]) {
+                              [summary, moss && m === "Slide"], [altSlide, m === "Slide"], [hintSlide, m === "Slide"]]) {
       if (node) node.style.display = on ? "" : "none";
     }
   }
@@ -663,7 +686,7 @@ function splitRow(r, wrap) {
   sTick.addEventListener("change", () => { mem.slideTick = sTick.checked; });
   wrap.append(el("div", {class: "cad-title", text: r.label}), pills, lineOne, lineSplit, lineSlide, ...(lineRefresh ? [lineRefresh] : []),
     hintOne, hintSplit, ...(altSlide ? [altSlide] : []),
-    hintSlide, sync,
+    summary, hintSlide, sync,
     el("div", {class: "field-hint row-note", id: "note_" + r.key}));
   if (r.warn) wrap.append(el("div", {class: "field-hint tc-warn"}, r.warn, r.warn_link ? el("a", {class: "inline-link",
     target: "_blank", rel: "noopener", href: r.warn_link, text: " Best values: the Reddit discussion →"}) : ""));

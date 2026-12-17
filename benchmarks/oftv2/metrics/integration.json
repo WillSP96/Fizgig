@@ -1,0 +1,114 @@
+{
+  "output_loras/oft-full/validation.json": {
+    "block": 16,
+    "dop_steps": 256,
+    "dtype": "FP32",
+    "memory": [
+      {
+        "device_total_bytes": 8589410304,
+        "device_used_at_epoch_end_bytes": 6002573312,
+        "epoch": 1,
+        "int8_fallback_calls": 0,
+        "peak_allocated_bytes": 4478570496,
+        "peak_reserved_bytes": 4989124608
+      },
+      {
+        "device_total_bytes": 8589410304,
+        "device_used_at_epoch_end_bytes": 6036127744,
+        "epoch": 2,
+        "int8_fallback_calls": 0,
+        "peak_allocated_bytes": 4480580096,
+        "peak_reserved_bytes": 4987027456
+      },
+      {
+        "device_total_bytes": 8589410304,
+        "device_used_at_epoch_end_bytes": 6036127744,
+        "epoch": 3,
+        "int8_fallback_calls": 0,
+        "peak_allocated_bytes": 4478570496,
+        "peak_reserved_bytes": 4989124608
+      },
+      {
+        "device_total_bytes": 8589410304,
+        "device_used_at_epoch_end_bytes": 6002573312,
+        "epoch": 4,
+        "int8_fallback_calls": 0,
+        "peak_allocated_bytes": 4480580096,
+        "peak_reserved_bytes": 4989124608
+      },
+      {
+        "device_total_bytes": 8589410304,
+        "device_used_at_epoch_end_bytes": 6000476160,
+        "epoch": 5,
+        "int8_fallback_calls": 0,
+        "peak_allocated_bytes": 4480580096,
+        "peak_reserved_bytes": 4987027456
+      },
+      {
+        "device_total_bytes": 8589410304,
+        "device_used_at_epoch_end_bytes": 6038224896,
+        "epoch": 6,
+        "int8_fallback_calls": 0,
+        "peak_allocated_bytes": 4478570496,
+        "peak_reserved_bytes": 4987027456
+      },
+      {
+        "device_total_bytes": 8589410304,
+        "device_used_at_epoch_end_bytes": 6000476160,
+        "epoch": 7,
+        "int8_fallback_calls": 0,
+        "peak_allocated_bytes": 4480580096,
+        "peak_reserved_bytes": 4989124608
+      },
+      {
+        "device_total_bytes": 8589410304,
+        "device_used_at_epoch_end_bytes": 6036127744,
+        "epoch": 8,
+        "int8_fallback_calls": 0,
+        "peak_allocated_bytes": 4478570496,
+        "peak_reserved_bytes": 4989124608
+      }
+    ],
+    "nonzero_projections": 252,
+    "parameters": 7418880,
+    "prior_steps": 1024,
+    "projections": 252,
+    "reference_steps": 256,
+    "seconds": 17762.878412699996,
+    "sha256": "1ad746d6dc5177ec8e223adbd5d86acd447267075b1732ec7f268544fef1959a"
+  },
+  "output_loras/oft-smoke/resume_max_abs.json": {
+    "probe-raw.safetensors": 0.00014615373220294714,
+    "probe.safetensors": 9.373851935379207e-05
+  },
+  "output_loras/oft-smoke/validation.json": {
+    "block": 16,
+    "dop_steps": 4,
+    "dtype": "FP32",
+    "memory": [
+      {
+        "device_total_bytes": 8589410304,
+        "device_used_at_epoch_end_bytes": 6038224896,
+        "epoch": 1,
+        "int8_fallback_calls": 0,
+        "peak_allocated_bytes": 4476292096,
+        "peak_reserved_bytes": 4951375872
+      },
+      {
+        "device_total_bytes": 8589410304,
+        "device_used_at_epoch_end_bytes": 6036127744,
+        "epoch": 2,
+        "int8_fallback_calls": 0,
+        "peak_allocated_bytes": 4478570496,
+        "peak_reserved_bytes": 4987027456
+      }
+    ],
+    "nonzero_projections": 252,
+    "parameters": 7418880,
+    "prior_steps": 16,
+    "projections": 252,
+    "reference_steps": 4,
+    "seconds": 561.4188106999991,
+    "sha256": "029a3e4f45138e92879f45a0e22f71a455e649990fe8b9094a827a11829f1aa5"
+  }
+}

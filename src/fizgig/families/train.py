@@ -92,11 +92,20 @@ def _step_scheduler(optimizer, kind, warmup, total, cycles=1, power=1.0):
 
 def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, arch_id, extra=None, ema=None):
     state_dir = os.path.join(output_dir, f"{output_name}-{epoch:06d}-state")
-    os.makedirs(state_dir, exist_ok=True)
-    if getattr(net, "kind", None) == "oftv2":
-        # Do not leave an old commit marker visible while overwriting a state.
-        from pathlib import Path
-        Path(state_dir, "training_state.json").unlink(missing_ok=True)
+    if getattr(net, "kind", None) != "oftv2":
+        os.makedirs(state_dir, exist_ok=True)
+        _write_state(state_dir, net, optimizer, epoch, global_step, arch_id, extra, ema)
+    else:
+        import tempfile
+        os.makedirs(output_dir, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".oft-state-", dir=output_dir) as staging:
+            _write_state(staging, net, optimizer, epoch, global_step, arch_id, extra, ema)
+            os.rename(staging, state_dir)
+    logger.info(f"[state] saved -> {state_dir}")
+    return state_dir
+
+
+def _write_state(state_dir, net, optimizer, epoch, global_step, arch_id, extra, ema):
     net.save(os.path.join(state_dir, "lora.safetensors"), dtype=torch.float32)
     torch.save(optimizer.state_dict(), os.path.join(state_dir, "optimizer.pt"))
     if ema is not None:
@@ -112,8 +121,6 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     else:
         with open(os.path.join(state_dir, "training_state.json"), "w", encoding="utf-8") as f:
             json.dump(marker, f)
-    logger.info(f"[state] saved -> {state_dir}")
-    return state_dir
 
 
 def _optimizer_family_groups(desc, net, lr):
@@ -1228,7 +1235,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  gradient_accumulation_steps=1, compile_blocks="auto", gradient_checkpointing="auto", blocks_to_swap=0, network_type="lora", lokr_factor=8,
                  oftv2_block_size=16, oftv2_init_weights=None,
                  oftv2_loader="stream", oftv2_attention="auto", oftv2_deterministic=False,
-                 oftv2_activation="int8", oftv2_compute="bf16", oftv2_scaled=False, oftv2_targets="full",
+                 reference_config=None, oftv2_activation="int8", oftv2_compute=None, oftv2_scaled=False, oftv2_targets="full",
                  oftv2_shared_qkv=False, oftv2_dropout=0.0, oftv2_generator_cap=0.0,
                  log_per_image_loss=False, per_image_lr=False, auto_recaption=False, warmup_look_outliers=False,
                  training_maps=False, training_maps_images=3,
@@ -1252,6 +1259,15 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     # none given: a LoRA trains with AdamW, a fine-tune with Adafactor (#312)
     ft_optimizer_type, optimizer_type = optimizer_type or "adafactor", optimizer_type or "adamw"
     oft = network_type == "oftv2"
+    if oftv2_compute is None:
+        oftv2_compute = "fp32" if oft else "bf16"
+    if reference_config and not oft:
+        raise ValueError("Reference preservation requires MOSS OFTv2")
+    if oft and dop and (not math.isfinite(dop_weight) or dop_weight < 0 or dop_every < 1):
+        raise ValueError("Invalid OFTv2 DOP weight or interval")
+    if desc.key == "moss_image":
+        from fizgig.oftv2.reference_config import validate_share
+        validate_share((family_options or {}).get("lownoise_pct", ""))
     oft_contract = None
     from fizgig.oftv2.r4b import validate_options, checkpoint_provenance
     r4b = validate_options(oft, precision, blocks_to_swap, masked_training, mask_prior,
@@ -1267,7 +1283,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                   "training/context adapter": training_adapter or context_lora_path,
                   "alternate preview model/adapter": speed_lora or preview_lora or preview_checkpoint or preview_int8,
                   "reference preview": sample_reference or sample_ref_images or sample_keyframes or sample_image,
-                  "DOP": dop, "training maps": training_maps, "adaptive LR": adaptive_lr,
+                  "training maps": training_maps, "adaptive LR": adaptive_lr,
                   "loss-watch features": log_per_image_loss or per_image_lr or auto_recaption or warmup_look_outliers,
                   "shared training": share_worker, "send-only swap": send_only_swap,
                   "automatic batch size": batch_size_auto, "staged dataset": stage_dataset_config, "multi-caption": multi_caption,
@@ -1868,6 +1884,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         release_memory()       # the encoder's cycle freed now, not at the next collection
     # ---- DOP: each image's caption with the trigger swapped for the class word, encoded once ------------------
     dop_cond = {}
+    if oft and dop_weight == 0:
+        dop = False
     if dop:
         trig = str(dop_trigger or trigger_word or metadata_trigger_phrase or "").strip()
         pairs = _dop_pairs(trig, dop_class) if trig else []
@@ -1933,6 +1951,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     release_memory()       # the encoder's cycle freed now, not at the next collection
             uncond = _load_dop_cond(up)
             logger.info(f"[caption dropout] {caption_dropout:g} of steps train with no caption")
+    if oft and dop and not dop_cond:
+        raise ValueError("OFTv2 DOP requires trigger-free conditioning. Check the trigger and captions.")
     dop_every = max(1, int(dop_every or 1))
     if dop_cond:
         # each new shape compiles its own graph. The DOP pass's trigger-free captions bring text lengths the run's
@@ -2138,6 +2158,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         if oft:
             if not net.parameters():
                 raise ValueError("No OFTv2 training targets")
+            logger.info("[OFTv2] %d trainable tensors, %d parameters", len(net.parameters()),
+                        sum(p.numel() for p in net.parameters()))
             if oftv2_init_weights:
                 n = net.load_trainable(oftv2_init_weights)
                 logger.info(f"[OFTv2] initialized {n} rotations from {oftv2_init_weights}; fresh optimizer/EMA/schedule")
@@ -2243,6 +2265,20 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                                 family_options=dict(family_options or {}), folder_repeats=folder_repeats,
                                 multi_caption=bool(multi_caption), loader=oftv2_loader, attention=oftv2_attention,
                                 deterministic=bool(oftv2_deterministic), **r4b)
+        settings = oft_contract["settings"]
+        if oftv2_compute == "fp32":
+            settings["arithmetic"] = "residual_fp32_v1"
+        if dop:
+            settings["dop"] = [trig, dop_class, dop_weight, dop_every,
+                               [file_identity(path, content=True) for path in sorted(dop_cond.values())]]
+        references = None
+        if reference_config:
+            from fizgig.oftv2.reference import References
+            with open(reference_config, encoding="utf-8") as source:
+                banks = json.load(source)
+            references = References(banks, seed, [file_identity(dit_path, content=True), precision,
+                                                  oftv2_activation, oftv2_attention, torch.__version__])
+            settings["references"] = references.contract
     if owns_its_rate(optimizer):        # Automagic v3 sets its own rate: the watcher and schedulers stand down
         if adaptive_lr:
             logger.info("[adaptive_lr] ignored - the optimizer sets its own learning rate")
@@ -2944,7 +2980,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                                    **({"oftv2": oft_contract, "oftv2_scheduler": scheduler.state_dict()} if oft else {})})
                 return True
             except (OSError, RuntimeError) as e:
-                if attempt == 2 and required:
+                if attempt == 2 and (required or oft):
                     raise
                 if attempt == 1:
                     logger.warning(f"[state] saving the epoch {epoch} resume state failed ({e}) - trying again")
@@ -3577,6 +3613,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                         mult = watch.multiplier(batch)  # per-image LR: the raw loss is still what's recorded
                     _scaled = loss * mult if mult != 1.0 else loss
                 _dc = dop_cond_for(batch, cond) if dop_cond and global_step % dop_every == 0 else None
+                if oft and dop_cond and global_step % dop_every == 0 and _dc is None:
+                    logger.warning("[dop] step %d has no trigger-free caption; DOP skipped", global_step + 1)
                 _dk = str((batch.get("item_te_paths") or [None])[0])
                 if _dc is not None and ftr is not None and dop_ft and _dk in dop_ft:
                     # one backward for both: the free-each-gradient fine-tune steps each weight as its gradient
@@ -3590,10 +3628,14 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     ftr.fused.scale = lr_acc[-1] if lr_acc else 1.0   # each weight steps in this backward's hooks
                 (_scaled / accum if accum > 1 else _scaled).backward()
                 if _dc is not None and ftr is None:
-                    dop_sum[0] += _dop_step(driver, dit, net, latents, _dc, gen, weight=dop_weight,
+                    dop_gen = torch.Generator().manual_seed(900001 + global_step // dop_every) if oft else gen
+                    dop_sum[0] += _dop_step(driver, dit, net, latents, _dc, dop_gen, weight=dop_weight,
                                             min_t=min_timestep, max_t=max_timestep, accum=accum,
                                             swapped=bool(swapped))
                     dop_sum[1] += 1
+                if oft and references is not None:
+                    references.backward(global_step, driver, dit, _MaskPrior(driver, dit, net, 1, swapped),
+                                        latents.device, accum)
                 for _p in _frozen_now:
                     _p.requires_grad_(True)
             pending += 1
@@ -3794,7 +3836,8 @@ def setup_parser():
     p.add_argument("--oftv2_attention", choices=("auto", "math", "flash", "cudnn", "efficient"), default="auto")
     p.add_argument("--oftv2_deterministic", action="store_true")
     p.add_argument("--oftv2_activation", choices=("int8", "bf16"), default="int8", help="INT8 weight activation path: int8=W8A8, bf16=W8A16")
-    p.add_argument("--oftv2_compute", choices=("bf16", "fp32"), default="bf16")
+    p.add_argument("--reference_config", help="Reference bank manifest prepared by the MOSS launch plan")
+    p.add_argument("--oftv2_compute", choices=("bf16", "fp32"))
     p.add_argument("--oftv2_scaled", action="store_true")
     p.add_argument("--oftv2_targets", choices=("full", "attention"), default="full")
     p.add_argument("--oftv2_shared_qkv", action="store_true")
@@ -4019,7 +4062,7 @@ def main():
         blocks_to_swap=a.blocks_to_swap, send_only_swap=a.send_only_swap, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
         oftv2_block_size=a.oftv2_block_size, oftv2_init_weights=a.oftv2_init_weights,
         oftv2_loader=a.oftv2_loader, oftv2_attention=a.oftv2_attention, oftv2_deterministic=a.oftv2_deterministic,
-        oftv2_activation=a.oftv2_activation, oftv2_compute=a.oftv2_compute, oftv2_scaled=a.oftv2_scaled,
+        reference_config=a.reference_config, oftv2_activation=a.oftv2_activation, oftv2_compute=a.oftv2_compute, oftv2_scaled=a.oftv2_scaled,
         oftv2_targets=a.oftv2_targets, oftv2_shared_qkv=a.oftv2_shared_qkv, oftv2_dropout=a.oftv2_dropout,
         oftv2_generator_cap=a.oftv2_generator_cap,
         log_per_image_loss=a.log_per_image_loss, per_image_lr=a.per_image_lr, auto_recaption=a.auto_recaption,

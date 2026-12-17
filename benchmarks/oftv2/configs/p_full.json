@@ -1,0 +1,135 @@
+{
+  "approved_manifest_sha256": "708c62fc3a773b7a42135360e199ae98b80df866406c3e95a21423bcad438a2b",
+  "models": {
+    "base": {
+      "filename": "moss_image_base_bf16.safetensors",
+      "sha256": "cacd158728a1fb9e57c408a922b54752ec71fceb566b3821269927964e62b41f"
+    },
+    "convrot": {
+      "filename": "moss_image_base_int8_convrot.safetensors",
+      "sha256": "f601c1e1161915fb3fea003da0c1782e374dd960fbb3978bc0e4e3fa1f2d8e6f"
+    },
+    "text": {
+      "filename": "qwen3.5_9b_int8_convrot.safetensors",
+      "sha256": "32e3787472f708fa5f83624acbf5ef23f7fc89c439e05065ea57cfe5a97f025a"
+    },
+    "vae": {
+      "filename": "flux2-vae_small.safetensors",
+      "sha256": "d8d52ba036475f5fb07c8b435e176d3d97ebfa82f0d1a1c317f9cc1e25bd013b"
+    }
+  },
+  "parsed": {
+    "adaptive_lr": false,
+    "batch_size_auto": false,
+    "blocks_to_swap": 40,
+    "caption_dropout": 0.0,
+    "compile_blocks": "off",
+    "dataset_config": "concept.toml",
+    "dit": "moss_image_base_bf16.safetensors",
+    "dop": true,
+    "dop_class": "",
+    "dop_every": 4,
+    "dop_trigger": "navorix",
+    "dop_weight": 0.5,
+    "ema_decay": 0.98,
+    "face_weight": 1.0,
+    "family": "moss_image",
+    "family_option": [
+      "lownoise_pct=11:7:40:8:3"
+    ],
+    "finetune": false,
+    "gradient_accumulation_steps": 4,
+    "gradient_checkpointing": "on",
+    "keep_last_n_states": 8,
+    "learning_rate": 0.0001,
+    "lr_scheduler": "constant",
+    "lr_warmup_steps": 0,
+    "mask_floor": 0.2,
+    "mask_prior": 0.25,
+    "masked_training": true,
+    "max_grad_norm": 1.0,
+    "max_timestep": 1.0,
+    "max_train_epochs": 8,
+    "min_timestep": 0.0,
+    "multi_caption": false,
+    "network_alpha": 16.0,
+    "network_dim": 16,
+    "network_type": "oftv2",
+    "oftv2_activation": "bf16",
+    "oftv2_attention": "auto",
+    "oftv2_block_size": 16,
+    "oftv2_compute": "fp32",
+    "oftv2_deterministic": false,
+    "oftv2_dropout": 0.0,
+    "oftv2_generator_cap": 0.0,
+    "oftv2_loader": "stream",
+    "oftv2_scaled": false,
+    "oftv2_shared_qkv": false,
+    "oftv2_targets": "full",
+    "optimizer_args": "eps=1e-6 weight_decay=0.01 betas=0.9,0.999",
+    "optimizer_type": "adamw",
+    "output_dir": "resume_e02_c36ea861",
+    "output_name": "probe",
+    "precision": "int8",
+    "reg_per_epoch": 0,
+    "resume": "probe-000002-state",
+    "sample_at_first": false,
+    "sample_every_n_epochs": 0,
+    "save_every_n_epochs": 2,
+    "save_every_n_epochs_after": 4,
+    "save_state": true,
+    "save_state_on_train_end": true,
+    "save_until_epoch": 4,
+    "seed": 42,
+    "send_only_swap": false,
+    "text_encoder": "qwen3.5_9b_int8_convrot.safetensors",
+    "training_maps": false
+  },
+  "sampling": {
+    "runtime_model_class_verified": false,
+    "scheduler": "simple",
+    "shift_override": null,
+    "static_settings": {
+      "multiplier": 1.0,
+      "shift": 5.0
+    }
+  },
+  "training": {
+    "accum": 4,
+    "background_weight": 0.25,
+    "bank_counts": {
+      "related": 64,
+      "universal": 192
+    },
+    "clean_schedule": "11:7:40:8:3",
+    "conditional_weight": 0.5,
+    "epochs": 8,
+    "every": 4,
+    "learning_rate": 0.0001,
+    "mask_floor": 0.2,
+    "milestones": [
+      2,
+      4,
+      8
+    ],
+    "qualification_images": 8,
+    "realizations": [
+      0.15,
+      0.25,
+      0.375,
+      0.5,
+      0.625,
+      0.75,
+      0.85,
+      0.95
+    ],
+    "related_weight": 1.0,
+    "seed": 42,
+    "train_counts": {
+      "art": 24,
+      "photo": 56,
+      "render": 48
+    },
+    "universal_weight": 0.5
+  }
+}

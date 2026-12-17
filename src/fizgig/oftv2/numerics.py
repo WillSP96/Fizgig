@@ -58,6 +58,6 @@ def scoped_train(fn):
         b = bound.arguments
         if b['network_type'] != 'oftv2':
             return fn(*args, **kwargs)
-        with execution(b['oftv2_attention'], b['oftv2_deterministic'], b.get('oftv2_compute') == 'fp32'):
+        with execution(b['oftv2_attention'], b['oftv2_deterministic'], b.get('oftv2_compute') != 'bf16'):
             return fn(*args, **kwargs)
     return run

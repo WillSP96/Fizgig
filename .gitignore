@@ -126,3 +126,6 @@ uploads/
 .fizgig_web_queue.json*
 .fizgig_app_profile/
 .fizgig_web_studio/
+
+# Private benchmark transfer snapshot
+/benchmark_archive/

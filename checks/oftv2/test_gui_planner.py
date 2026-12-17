@@ -50,7 +50,8 @@ def test_form_is_moss_only():
     assert 'OFTV2_BLOCK_SIZE' not in s['hidden'] and 'LEARNING_RATE' not in s['hidden']
     assert s['force']['ADAPTIVE_LR'] is False and s['force'].get('SAMPLE_ENABLED') is None
     assert s['force'].get('OPTIMIZER_TYPE') is None and s['force']['BATCH_SIZE']=='1'
-    assert s['force']['FAMILY_PRECISION']==launch.PRECISION_LABELS['auto']
+    assert 'FAMILY_PRECISION' not in s['force']
+    assert launch.PRECISION_LABELS['nf4'] in s['disabled_choices']['FAMILY_PRECISION']
     assert 'MASKED_TRAINING' not in s['force']
     lora=form.state(d,vals(NETWORK_TYPE='LoRA (standard)'))
     assert 'OFTV2_BLOCK_SIZE' in lora['hidden'] and 'NETWORK_DIM' not in lora['hidden']
@@ -62,11 +63,12 @@ def test_launch_command_and_preset(tmp_path):
     p=tmp_path/'weights.safetensors';p.touch()
     d,s=inputs(tmp_path,OFTV2_BLOCK_SIZE='32',OFTV2_INIT_WEIGHTS=str(p),MASKED_TRAINING=True,MASK_FLOOR='0.2',
                BATCH_SIZE='4',SAMPLE_ENABLED=True,ADAPTIVE_LR=True,OPTIMIZER_TYPE='muon',STAGE_MP='0.25',FAMILY_DOP=True,
-               FAMILY_REG_ON=True,MULTI_CAPTION=True,TRAINING_MAPS=True,FACE_BOOST=True)
+               FAMILY_REG_ON=False,MULTI_CAPTION=True,TRAINING_MAPS=True,FACE_BOOST=True)
     cmd=launch.train_command(d,s,launch.LaunchPlan())
     for k,v in [('--network_type','oftv2'),('--oftv2_block_size','32'),('--oftv2_init_weights',str(p)),('--precision','auto'),('--blocks_to_swap','-1'),('--optimizer_type','muon'),('--compile_blocks','off')]:
         assert cmd[cmd.index(k)+1]==v
-    for k in ('--adaptive_lr','--dop','--training_maps','--send_only_swap','--stage_dataset_config','--multi_caption','--face_weight','--mask_prior','--reg_per_epoch'):
+    assert '--dop' in cmd and cmd[cmd.index('--dop_every')+1]=='2'
+    for k in ('--adaptive_lr','--training_maps','--send_only_swap','--stage_dataset_config','--multi_caption','--face_weight','--mask_prior','--reg_per_epoch'):
         assert k not in cmd
     assert s['MASKED_TRAINING'] and s['MASK_FLOOR']=='0.2'
     assert launch.batch_size(d,s)==1 and launch.stage_mp(d,s)==0
