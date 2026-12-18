@@ -245,7 +245,7 @@ class TAEHV(nn.Module):
 
         if checkpoint_path is not None:
             if str(checkpoint_path).endswith(".safetensors"):
-                from safetensors.torch import load_file
+                from fizgig.utils.checkpoint import load_file
                 sd = load_file(str(checkpoint_path))
             else:
                 sd = torch.load(checkpoint_path, map_location="cpu", weights_only=True)

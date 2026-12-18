@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Union
 
 import numpy as np
 import torch
-from safetensors.torch import load_file
+from fizgig.utils.checkpoint import load_file, memory_guard_enabled
 
 from fizgig.utils.device import synchronize_device
 
@@ -131,7 +131,7 @@ class MemoryEfficientSafeOpen:
         self.filename = filename
         self.file = open(filename, "rb")
         self.header, self.header_size = self._read_header()
-        self.disable_numpy_memmap = disable_numpy_memmap
+        self.disable_numpy_memmap = disable_numpy_memmap or memory_guard_enabled()
 
     def __enter__(self):
         return self
@@ -229,6 +229,9 @@ def load_safetensors(
     disable_numpy_memmap: bool = False,
 ) -> Dict[str, torch.Tensor]:
     """Load a safetensors file, optionally with memory-efficient loading."""
+    if memory_guard_enabled():
+        from fizgig.utils.checkpoint import read_tensors
+        return read_tensors(path, device, dtype)
     if disable_mmap:
         state_dict = {}
         device = torch.device(device) if device is not None else None

@@ -321,7 +321,7 @@ def _strip_prefix(keys) -> str:
 
 def is_flow_map(path: str) -> bool:
     """True for the distilled checkpoint (sampled without CFG through the flow map)."""
-    from safetensors import safe_open
+    from fizgig.utils.checkpoint import safe_open
     with safe_open(path, "pt") as f:
         keys = list(f.keys())
     p = _strip_prefix(keys)
@@ -330,7 +330,7 @@ def is_flow_map(path: str) -> bool:
 
 def is_quantized(path: str) -> bool:
     """A Comfy int8 ConvRot / NVFP4 / FP8 file: not loadable here yet (bf16 only)."""
-    from safetensors import safe_open
+    from fizgig.utils.checkpoint import safe_open
     with safe_open(path, "pt") as f:
         return any(k.endswith((".weight_scale", ".input_scale", ".comfy_quant")) for k in f.keys())
 
@@ -353,7 +353,7 @@ def convert_state_dict(sd: dict) -> dict:
 
 def load_flux3_dit(path: str, device="cpu", dtype=torch.bfloat16) -> Flux3DiT:
     """bf16 file -> Flux3DiT on `device`. Distilled vs base is read from the file (the flow-map key)."""
-    from safetensors.torch import load_file
+    from fizgig.utils.checkpoint import load_file
     if is_quantized(path):
         raise NotImplementedError(f"{path}: quantised Flux 3 files are not supported yet - use a bf16 file "
                                   f"(Fizgig quantises to INT8 / NF4 itself)")

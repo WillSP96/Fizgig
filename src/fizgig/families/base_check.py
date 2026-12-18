@@ -11,7 +11,7 @@ import os
 
 @functools.lru_cache(maxsize=32)
 def _check(path, mtime, size, key, want):
-    from safetensors import safe_open
+    from fizgig.utils.checkpoint import safe_open
     with safe_open(path, "pt") as f:
         if (f.metadata() or {}).get("fizgig_finetune"):
             return False

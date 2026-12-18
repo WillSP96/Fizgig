@@ -10,7 +10,7 @@ import json
 import struct
 from typing import Dict, Any, Union, Optional
 
-from safetensors.torch import load_file
+from fizgig.utils.checkpoint import load_file, memory_guard_enabled
 
 from fizgig.krea2.device_utils import synchronize_device
 
@@ -197,7 +197,7 @@ class MemoryEfficientSafeOpen:
         self.filename = filename
         self.file = open(filename, "rb")
         self.header, self.header_size = self._read_header()
-        self.disable_numpy_memmap = disable_numpy_memmap
+        self.disable_numpy_memmap = disable_numpy_memmap or memory_guard_enabled()
         self.mmap_cpu = mmap_cpu
 
     def __enter__(self):
@@ -457,6 +457,9 @@ def load_safetensors(
     dtype: Optional[torch.dtype] = None,
     disable_numpy_memmap: bool = False,
 ) -> dict[str, torch.Tensor]:
+    if memory_guard_enabled():
+        from fizgig.utils.checkpoint import read_tensors
+        return read_tensors(path, device, dtype)
     if disable_mmap:
         # return safetensors.torch.load(open(path, "rb").read())
         # use experimental loader

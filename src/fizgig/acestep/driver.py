@@ -150,7 +150,7 @@ class _TextEncoder:
     """Qwen3-Embedding-0.6B from ComfyUI's single file, with its tokenizer from the ACE-Step repository."""
 
     def __init__(self, path, device):
-        from safetensors.torch import load_file
+        from fizgig.utils.checkpoint import load_file
         from transformers import Qwen3Config, Qwen3Model
         self.tok = _tokenizer()
         model = Qwen3Model(Qwen3Config(
@@ -201,7 +201,7 @@ class AceStepDriver(FamilyDriver):
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
         from accelerate import init_empty_weights
-        from safetensors.torch import load_file
+        from fizgig.utils.checkpoint import load_file
         from fizgig.acestep.model import AceConfig, AceStep15
         with init_empty_weights():
             dit = AceStep15(AceConfig())
@@ -242,7 +242,7 @@ class AceStepDriver(FamilyDriver):
     # ---- caching --------------------------------------------------------------------------------
     def cache_stage(self, stage, datasets, args, device, aux):
         from fizgig.families.cache import _clean, FORMAT_VERSION
-        from safetensors import safe_open
+        from fizgig.utils.checkpoint import safe_open
         from safetensors.torch import save_file
         desc = self.description
         if stage == "latents":

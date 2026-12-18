@@ -72,7 +72,7 @@ class VimooDriver(FamilyDriver):
 
     # ---- the transformer ------------------------------------------------------------------------------------------
     def load_dit(self, path, device):
-        from safetensors.torch import load_file
+        from fizgig.utils.checkpoint import load_file
         from fizgig.vimoo.model import VimooLite
         with torch.device("meta"):
             model = VimooLite()
@@ -173,7 +173,7 @@ class VimooDriver(FamilyDriver):
             """A clip cached before SigLIP was set (no first-frame tokens) re-encodes once when it is."""
             if not (sp and os.path.isfile(sp)):
                 return False
-            from safetensors import safe_open
+            from fizgig.utils.checkpoint import safe_open
             try:
                 with safe_open(path, framework="pt") as f:
                     keys = list(f.keys())
@@ -524,7 +524,7 @@ class VimooDriver(FamilyDriver):
     def _heaviest_item(self, group):
         """(effective MP, latent frames) of the dataset's heaviest cached item: a still's area, a clip's area x its
         latent frames (one sequence of tokens either way). Header-only: the cache keys carry the shapes."""
-        from safetensors import safe_open
+        from fizgig.utils.checkpoint import safe_open
         suffix = f"_{self.description.arch_id}.safetensors"
         best, best_t = 0.0, 1
         for ds in getattr(group, "datasets", []):

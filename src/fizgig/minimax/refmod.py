@@ -60,7 +60,7 @@ def collect_refs(cache_dirs, max_refs: int = MAX_REFS_DEFAULT,
     a clip cached without a still contributes nothing. clips="motion": each clip is ALL of its
     latent frames ([24, T, h, w]), the node pack's video reference — a run of frames the model
     reads as motion. Sorted by name so the pick is stable run to run."""
-    from safetensors.torch import load_file
+    from fizgig.utils.checkpoint import load_file
     photos, stills = [], []
     motion = str(clips or "still").lower().startswith("motion")
     seen = set()
@@ -592,7 +592,7 @@ def load_refmod(path: str):
     """-> (latent [1, 24, T, H, W] fp32, meta dict) — the node's reader, in miniature. A bundle
     gives its first visual member (meta carries `bundle_index`); the audio members are not
     what a maker or the Studio's renderer takes."""
-    from safetensors import safe_open
+    from fizgig.utils.checkpoint import safe_open
     with safe_open(path, framework="pt", device="cpu") as f:
         meta = json.loads((f.metadata() or {}).get(NODE_META_KEY, "{}"))
         if str(meta.get("kind", "")) == "bundle":

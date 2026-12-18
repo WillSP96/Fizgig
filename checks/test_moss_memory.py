@@ -28,9 +28,9 @@ from fizgig.web import oom
 )
 def test_original_policy_without_guard(monkeypatch, total, vram, override, expected, guard):
     if guard is None:
-        monkeypatch.delenv("FIZGIG_MOSS_MEMORY_GUARD", raising=False)
+        monkeypatch.delenv("FIZGIG_WINDOWS_MEMORY_GUARD", raising=False)
     else:
-        monkeypatch.setenv("FIZGIG_MOSS_MEMORY_GUARD", guard)
+        monkeypatch.setenv("FIZGIG_WINDOWS_MEMORY_GUARD", guard)
     monkeypatch.setenv("FIZGIG_TE_FROM_FILE", override)
     # A missing path also catches an unexpected file-size probe on the default path.
     assert text_load_policy(
@@ -54,7 +54,8 @@ def test_original_policy_without_guard(monkeypatch, total, vram, override, expec
 def test_loader_policy(tmp_path, monkeypatch, total, avail, vram, force, expected):
     f = tmp_path / "te.safetensors"
     f.touch()
-    monkeypatch.setenv("FIZGIG_MOSS_MEMORY_GUARD", "1")
+    monkeypatch.setattr("fizgig.utils.checkpoint.platform", "win32")
+    monkeypatch.setenv("FIZGIG_WINDOWS_MEMORY_GUARD", "1")
     monkeypatch.setenv("FIZGIG_TE_FROM_FILE", force)
     assert (
         text_load_policy(
@@ -67,7 +68,8 @@ def test_loader_policy(tmp_path, monkeypatch, total, avail, vram, force, expecte
 def test_compact_checkpoint_decode_budget(tmp_path, monkeypatch):
     f = tmp_path / "quant.safetensors"
     f.touch()
-    monkeypatch.setenv("FIZGIG_MOSS_MEMORY_GUARD", "1")
+    monkeypatch.setattr("fizgig.utils.checkpoint.platform", "win32")
+    monkeypatch.setenv("FIZGIG_WINDOWS_MEMORY_GUARD", "1")
     monkeypatch.delenv("FIZGIG_TE_FROM_FILE", raising=False)
     monkeypatch.setattr("os.path.getsize", lambda p: 9 * 1024**3)
     assert text_load_policy(

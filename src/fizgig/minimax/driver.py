@@ -723,7 +723,7 @@ class MiniMaxDriver(FamilyDriver):
         """uint8 (H, W, 3) arrays -> (24, h, w) latents through the H3 VAE encoder, loaded on first use (the
         previews' VAE is the decoder only) - a prompt slider's practice renders are re-encoded here."""
         import numpy as np
-        from safetensors import safe_open
+        from fizgig.utils.checkpoint import safe_open
         from fizgig.minimax.vae import MiniMaxH3VideoVAEEncoder
         enc = vae.get("encoder")
         if enc is None:

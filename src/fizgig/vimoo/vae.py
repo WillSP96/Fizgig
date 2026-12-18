@@ -881,7 +881,7 @@ def load_vae(path, device="cpu", dtype=torch.float32):
     """Wan 2.2's TI2V VAE (48 channels, 4 x 16 x 16) from a single file in Wan's own layout - Vimoo's
     vimoo_v1_wan22_ti2v_vae_fp32.safetensors, ComfyUI's wan2.2_vae.safetensors - built on the meta device and loaded
     in place."""
-    from safetensors.torch import load_file
+    from fizgig.utils.checkpoint import load_file
     cfg = dict(dim=160, z_dim=Z_DIM, dim_mult=[1, 2, 4, 4], num_res_blocks=2, attn_scales=[],
                temperal_downsample=[False, True, True], dropout=0.0)
     with torch.device("meta"):

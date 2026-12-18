@@ -743,7 +743,7 @@ def load_video_decoder(path, dtype=torch.float16):
     Linears are dequantized to dense fp16 here instead: kept as int8 they would run the rotate-and-cast path,
     measured 1.5x slower than the fp16 file (12 Nov 2026, 5090: 7.2 s against 4.7 s for a 124-frame 512x512
     clip; on the kernel 2.8 s). Dense, the decode costs what the fp16 file's does."""
-    from safetensors import safe_open
+    from fizgig.utils.checkpoint import safe_open
     from fizgig.minimax.convrot import ConvRotInt8Linear, dequantize_int8_convrot, parse_comfy_quant
     keep_int8 = int8_gemm_usable()
     dec = MiniMaxH3VideoVAEDecoder()
@@ -802,7 +802,7 @@ def video_decoder_is_int8(path) -> bool:
     if not int8_gemm_usable():
         return False
     try:
-        from safetensors import safe_open
+        from fizgig.utils.checkpoint import safe_open
         with safe_open(path, framework="pt", device="cpu") as f:
             return any(k.startswith("decoder.") and k.endswith(".comfy_quant") for k in f.keys())
     except Exception:

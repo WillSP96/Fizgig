@@ -444,7 +444,7 @@ class CoverGuide(nn.Module):
     def from_checkpoint(cls, path, device, dtype=torch.bfloat16):
         """Read only the tokenizer / detokenizer weights from the model file."""
         from accelerate import init_empty_weights
-        from safetensors import safe_open
+        from fizgig.utils.checkpoint import safe_open
         with init_empty_weights():
             g = cls()
         sd = {}

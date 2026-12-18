@@ -100,7 +100,7 @@ class MiniMaxH3ImageVAE(nn.Module):
         self.register_buffer("pixel_std", torch.tensor(IMAGENET_STD).view(1, 3, 1, 1, 1), persistent=False)
 
     def load_file(self, path):
-        from safetensors import safe_open
+        from fizgig.utils.checkpoint import safe_open
         sd = {}
         with safe_open(path, framework="pt", device="cpu") as f:
             for k in f.keys():

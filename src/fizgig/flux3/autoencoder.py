@@ -223,7 +223,7 @@ def _from_diffusers(sd):
 def load_flux3_vae(path: str, device="cpu", dtype=torch.float32) -> AutoEncoder:
     """ae.safetensors / flux2-vae.safetensors (or flux2-vae_small: the full encoder with BFL's small decoder) ->
     AutoEncoder (fp32, as the reference pipeline runs it)."""
-    from safetensors.torch import load_file
+    from fizgig.utils.checkpoint import load_file
     sd = load_file(path, device="cpu")
     for p in ("vae.", "first_stage_model."):
         if all(k.startswith(p) for k in sd):

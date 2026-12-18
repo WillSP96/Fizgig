@@ -197,6 +197,8 @@ Setup (which face model to use and how to get it), numbers and limitations are i
 
 Needs an NVIDIA RTX 30/40/50-series or an AMD Radeon with ROCm, Windows 10/11 or Linux, Python 3.11–3.13, and 32 GB of system RAM recommended. Full requirements, AMD ROCm and model downloads: [docs/INSTALL.md](docs/INSTALL.md).
 
+If a large checkpoint fails to load on Windows with error 1455, try the [optional Windows memory guard](docs/windows-memory.md).
+
 Clone the repo rather than downloading the ZIP (the updater pulls with git):
 
 ```bash

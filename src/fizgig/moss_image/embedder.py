@@ -26,6 +26,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from fizgig.moss_image import cache_trace
+from fizgig.utils.checkpoint import memory_guard_enabled, safe_open
 
 logger = logging.getLogger(__name__)
 
@@ -288,7 +289,6 @@ def read_text_state_dict(path, dtype=torch.bfloat16, want=None) -> dict:
     (language_model.*) or ComfyUI's int8 ConvRot repack (decoded). The vision tower, LM head and MTP head are left
     out. Cast to `dtype`, as the reference's from_pretrained(dtype=bfloat16). want(name): only those tensors (one
     layer, for an encoder read from the file layer by layer)."""
-    from safetensors import safe_open
     from fizgig.moss_image.model import _files
     sd = {}
     from fizgig.krea2.safetensors_utils import MemoryEfficientSafeOpen
@@ -297,9 +297,9 @@ def read_text_state_dict(path, dtype=torch.bfloat16, want=None) -> dict:
         # size against the commit limit at every open, the RAM a layer-at-a-time read is there to save
         if cache_trace.enabled:
             cache_trace.mark("open", file=os.path.basename(f), size=os.path.getsize(f),
-                             reader="plain" if want is not None else "safe_open")
+                             reader="plain" if want is not None or memory_guard_enabled() else "safe_open")
         mapping = (want is None and sys.platform == "win32"
-                   and (cache_trace.enabled or memory_guard_enabled()))
+                   and cache_trace.enabled and not memory_guard_enabled())
         if mapping:
             logger.info("[MOSS text] Mapping encoder weights on Windows")
         with (MemoryEfficientSafeOpen(f) if want is not None else safe_open(f, "pt")) as fh:
@@ -372,10 +372,6 @@ def from_file_wanted(total_ram_gb=None):
         return force == "1"
     total = psutil.virtual_memory().total / 1024 ** 3 if total_ram_gb is None else total_ram_gb
     return total < 30.0
-
-
-def memory_guard_enabled():
-    return os.environ.get("FIZGIG_MOSS_MEMORY_GUARD") == "1"
 
 
 def text_load_policy(path, free_vram_gib, *, total_ram_gib=None, available_ram_gib=None):

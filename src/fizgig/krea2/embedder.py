@@ -193,7 +193,7 @@ def _convert_comfyui_qwen3vl_state_dict(sd: dict[str, Tensor]) -> dict[str, Tens
 def qwen3_vl_size(model_path: str) -> str:
     """"8b" for a Qwen3-VL-8B file (Qwen Image 2.1's text encoder, the bigger captioner: hidden size 4096, its own LM
     head), else "4b" - read from the file's header, nothing loaded."""
-    from safetensors import safe_open
+    from fizgig.utils.checkpoint import safe_open
     try:
         with safe_open(model_path, framework="pt") as f:
             for k in f.keys():

@@ -45,7 +45,7 @@ def diffusers_name(key):
 
 def load_vae(path, device, dtype=torch.float32):
     from diffusers import AutoencoderOobleck
-    from safetensors.torch import load_file
+    from fizgig.utils.checkpoint import load_file
     vae = AutoencoderOobleck(**CONFIG)
     target = vae.state_dict()
     sd = {}

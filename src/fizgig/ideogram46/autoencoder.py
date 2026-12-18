@@ -417,7 +417,7 @@ def _rewrite_diffusers_key(key: str) -> str | None:
 # ---- Fizgig ------------------------------------------------------------------------------------------------------
 def load_vae(path, device="cuda", dtype=torch.bfloat16) -> AutoEncoder:
   """The Flux.2 VAE from ComfyUI's flux2-vae.safetensors (this module's own key names) or the diffusers file."""
-  from safetensors.torch import load_file
+  from fizgig.utils.checkpoint import load_file
   sd = load_file(path, device="cpu")
   if any(k.startswith("encoder.down_blocks.") for k in sd):
     sd = convert_diffusers_state_dict(sd)

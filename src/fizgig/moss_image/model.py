@@ -365,7 +365,7 @@ def read_state_dict(path, dtype=torch.bfloat16, plain=False) -> dict:
     * ComfyUI's int8 ConvRot repack (moss_image_*_int8_convrot): decoded to `dtype` (Fizgig quantises itself)
     A "diffusion_model." / "model.diffusion_model." prefix is stripped; rope.bands (a derived constant) and ComfyUI's
     attention-kernel hints are dropped."""
-    from safetensors.torch import load_file
+    from fizgig.utils.checkpoint import load_file
     from fizgig.moss_image.embedder import from_file_wanted
     sd = {}
     for f in _files(path):
@@ -416,7 +416,7 @@ def load_moss_dit(path, device="cuda", dtype=torch.bfloat16, config=None, plain=
 
 def is_fused_file(path) -> bool:
     """The file stores q/k/v fused (ComfyUI's repack) - the fine-tune writes them back that way."""
-    from safetensors import safe_open
+    from fizgig.utils.checkpoint import safe_open
     with safe_open(_files(path)[0], "pt") as f:
         return any(k.endswith(".proj.qkv.weight") for k in f.keys())
 

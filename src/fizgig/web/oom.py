@@ -62,9 +62,8 @@ def mapping_advice(ret, watch):
         reason = "A native access violation occurred while mapping the MOSS text encoder. The cause is uncertain."
     else:
         return ""
-    return (reason + " Large files can temporarily need about twice their size in Windows committed memory "
-            "(RAM and paging file). Close other apps or increase the Windows paging file. "
-            "To read one layer at a time, set FIZGIG_TE_FROM_FILE=1 before launching Fizgig. "
+    return (reason + " Try FIZGIG_WINDOWS_MEMORY_GUARD=1 for direct checkpoint reads. "
+            "To stream MOSS encoder layers from disk as well, set FIZGIG_TE_FROM_FILE=1 before launch. "
             "Changing transformer precision does not change the text encoder file.")
 
 
