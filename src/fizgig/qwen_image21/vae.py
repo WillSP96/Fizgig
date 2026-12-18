@@ -1632,7 +1632,7 @@ def load_qwen21_vae(path, device="cuda", dtype=torch.bfloat16):
     import json as _json
     import os as _os
 
-    from safetensors.torch import load_file
+    from fizgig.utils.checkpoint import load_file
 
     with open(_os.path.join(_os.path.dirname(__file__), "vae_config.json"), encoding="utf-8") as f:
         cfg = _json.load(f)

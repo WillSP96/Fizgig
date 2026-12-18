@@ -50,7 +50,7 @@ def _cached(cls, repo, **kw):
 def _load_file(path):
     if str(path).lower().endswith((".pt", ".pth")):          # Glyph-SDXL-v2's own byt5_model.pt, downloaded by hand
         return glyph_state_dict(path)
-    from safetensors.torch import load_file
+    from fizgig.utils.checkpoint import load_file
     return load_file(str(path), device="cpu")
 
 

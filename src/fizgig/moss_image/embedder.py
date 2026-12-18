@@ -18,10 +18,15 @@ is cast to bf16, as the reference's from_pretrained(dtype=bfloat16) does (A_log 
 Tokenizer + chat template: OpenMOSS-Team/MOSS-Image-Base tokenizer/ (the description's helper_files).
 """
 import logging
+import os
+import sys
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+from fizgig.moss_image import cache_trace
+from fizgig.utils.checkpoint import memory_guard_enabled, safe_open
 
 logger = logging.getLogger(__name__)
 
@@ -284,23 +289,38 @@ def read_text_state_dict(path, dtype=torch.bfloat16, want=None) -> dict:
     (language_model.*) or ComfyUI's int8 ConvRot repack (decoded). The vision tower, LM head and MTP head are left
     out. Cast to `dtype`, as the reference's from_pretrained(dtype=bfloat16). want(name): only those tensors (one
     layer, for an encoder read from the file layer by layer)."""
-    from safetensors import safe_open
     from fizgig.moss_image.model import _files
     sd = {}
     from fizgig.krea2.safetensors_utils import MemoryEfficientSafeOpen
     for f in _files(path):
         # a part of the file (want): plain reads - safe_open maps the whole file, which on Windows counts the file's
         # size against the commit limit at every open, the RAM a layer-at-a-time read is there to save
+        if cache_trace.enabled:
+            cache_trace.mark("open", file=os.path.basename(f), size=os.path.getsize(f),
+                             reader="plain" if want is not None or memory_guard_enabled() else "safe_open")
+        mapping = (want is None and sys.platform == "win32"
+                   and cache_trace.enabled and not memory_guard_enabled())
+        if mapping:
+            logger.info("[MOSS text] Mapping encoder weights on Windows")
         with (MemoryEfficientSafeOpen(f) if want is not None else safe_open(f, "pt")) as fh:
+            cache_trace.mark("read keys")
             for k in fh.keys():
                 name = k[len("model."):] if k.startswith("model.language_model.") else k
                 if name.startswith("language_model.") and (want is None or want(name)):
+                    if cache_trace.enabled:
+                        cache_trace.mark("get_tensor", key=k)
                     sd[name] = fh.get_tensor(k)
+            cache_trace.mark("close reader")
+        if mapping:
+            logger.info("[MOSS text] Encoder mapping complete")
+        cache_trace.mark("reader closed", tensors=len(sd))
     quant = [k[: -len(".comfy_quant")] for k in sd if k.endswith(".comfy_quant")]
     if quant:
         from fizgig.minimax.convrot import dequantize_int8_convrot, parse_comfy_quant
         for base in quant:
+            cache_trace.mark("parse quantization", key=base)
             conf = parse_comfy_quant(sd.pop(base + ".comfy_quant"))
+            cache_trace.mark("decode", key=base, format=conf.get("format"))
             sd.pop(base + ".input_scale", None)       # an activation scale: these formats leave the input unquantised
             if conf.get("format") == "asym_w4a8_int8":
                 sd[base + ".weight"] = _decode_w4a8(sd, base, conf, dtype)
@@ -318,7 +338,10 @@ def read_text_state_dict(path, dtype=torch.bfloat16, want=None) -> dict:
                 sd[base + ".weight"] = dequantize_int8_convrot(q, sc, conf, out_dtype=dtype)
     if not sd:
         raise ValueError(f"{path}: no Qwen3.5 language-model weights (language_model.* / model.language_model.*)")
-    return {k: v.to(dtype) if v.is_floating_point() else v for k, v in sd.items()}
+    items = sd.items()
+    if cache_trace.enabled:
+        items = cache_trace.casts(items, dtype)
+    return {k: v.to(dtype) if v.is_floating_point() else v for k, v in items}
 
 
 def _decode_w4a8(sd, base, conf, dtype):
@@ -343,13 +366,53 @@ def from_file_wanted(total_ram_gb=None):
     RAM (about 17 GB): on computers with less than 30 GB (16 and 24 GB), where holding it crashed or leaned on the
     paging file. The DiT's file is read with plain reads then too (model.read_state_dict). FIZGIG_TE_FROM_FILE=1 / 0
     forces it either way."""
-    import os
     import psutil
     force = os.environ.get("FIZGIG_TE_FROM_FILE", "").strip()
     if force in ("0", "1"):
         return force == "1"
     total = psutil.virtual_memory().total / 1024 ** 3 if total_ram_gb is None else total_ram_gb
     return total < 30.0
+
+
+def text_load_policy(path, free_vram_gib, *, total_ram_gib=None, available_ram_gib=None):
+    """Select exact BF16 residency with a conservative *available* host RAM budget.
+
+    A CPU-staged resident load can also exhaust host RAM on a large GPU. Use the
+    existing disk-streamed encoder in that case, not a quantized substitute.
+    The checkpoint byte size is an upper-bound proxy, not a measured peak.
+    Preserve the documented explicit FIZGIG_TE_FROM_FILE override.
+    """
+    if not memory_guard_enabled():
+        # Keep the original decision and short circuit without touching the checkpoint.
+        stream = free_vram_gib < 18.0
+        return stream, stream and from_file_wanted(total_ram_gib)
+
+    import psutil
+    from fizgig.moss_image.model import _files
+    ram = psutil.virtual_memory()
+    gib = 1024 ** 3
+    total = ram.total / gib if total_ram_gib is None else total_ram_gib
+    available = ram.available / gib if available_ram_gib is None else available_ram_gib
+    paths = _files(os.fspath(path))
+    if not paths:
+        raise FileNotFoundError(f"No text encoder safetensors found at {path}")
+    disk_gib = sum(os.path.getsize(p) for p in paths) / gib
+    # Full language model needs roughly 17 GiB; compact weights may coexist with
+    # their BF16 decode. Budget more, not less, for a compact checkpoint.
+    required = max(17.0, disk_gib) + 8.0
+    if 1.0 <= disk_gib < 15.0:
+        required = max(required, 17.0 + disk_gib + 8.0)
+    override = os.environ.get("FIZGIG_TE_FROM_FILE", "").strip()
+    disk = override == "1" or (override != "0" and (total < 30.0 or available < required))
+    stream = disk or free_vram_gib < 18.0
+    mode = "disk-streamed" if disk else "RAM-streamed" if stream else "GPU-resident"
+    logger.info("[text encoder] MOSS BF16 loader: %s; available RAM %.2f/%.2f GiB, "
+                "checkpoint %.2f GiB, estimated full-load RAM requirement %.2f GiB, "
+                "free VRAM %.2f GiB, override=%s", mode, available, total, disk_gib,
+                required, free_vram_gib, override or "auto")
+    if override == "0" and available < required:
+        logger.warning("[text encoder] full load explicitly forced despite low available RAM")
+    return stream, disk
 
 
 STREAM_TOKENS = 1 << 18           # a streamed pass's captions: about 2 GB of bf16 hidden states at width 4096
@@ -361,7 +424,6 @@ _RAM = {}                            # (path, mtime, dtype) -> the pinned state 
 def _kept_state_dict(path, dtype):
     """read_text_state_dict, kept in pinned RAM for the next prompt (0.5 s to the GPU, about 6 s from the file) when
     the computer has the room: the workbench loads the encoder for every new prompt."""
-    import os
     import psutil
     key = (os.path.abspath(path), os.path.getmtime(path), dtype)
     if key in _RAM:
@@ -382,7 +444,6 @@ def _kept_state_dict(path, dtype):
 
 def kept_gb(path):
     """GB of the state dict kept for `path`, 0.0 when none is."""
-    import os
     for (p, _, _), sd in _RAM.items():
         if p == os.path.abspath(path):
             return sum(v.numel() * v.element_size() for v in sd.values()) / 1024 ** 3
@@ -403,22 +464,28 @@ class MOSSTextEncoder:
 
     def __init__(self, model_path, device="cuda", dtype=torch.bfloat16, int8=False, tokenizer=None, cfg=QWEN35_9B,
                  stream=False, keep_in_ram=False, from_file=False):
+        cache_trace.mark("build meta model")
         with torch.device("meta"):
             wrapper = _Wrapper(cfg)
+        cache_trace.mark("load state dict", dtype=dtype)
         self.from_file = bool(from_file and stream and not int8)
         self.path, self.dtype = model_path, dtype
         if self.from_file:          # the embedding and the final norm only; each pass reads the layers
+            cache_trace.mark("read embedding and final norm")
             sd = read_text_state_dict(model_path, dtype, want=lambda n: not n.startswith("language_model.layers."))
         else:
             sd = (_kept_state_dict(model_path, dtype) if keep_in_ram and not int8 and torch.cuda.is_available()
                   else read_text_state_dict(model_path, dtype))
+        cache_trace.mark("assign state dict", tensors=len(sd))
         missing, unexpected = wrapper.load_state_dict(sd, strict=False, assign=True)
+        cache_trace.mark("state assigned")
         if self.from_file:
             missing = [k for k in missing if not k.startswith("language_model.layers.")]
         if missing or unexpected:
             raise ValueError(f"{model_path}: not the Qwen3.5-9B text encoder - missing {missing[:5]} "
                              f"({len(missing)}), unexpected {unexpected[:5]} ({len(unexpected)})")
         self.device = torch.device(device)
+        del sd  # do not retain a second reference during placement or tokenizer loading
         if int8:
             from fizgig.qwen_image21.embedder import _int8_weights
             n = _int8_weights(wrapper, "language_model.layers.", self.device)
@@ -428,6 +495,7 @@ class MOSSTextEncoder:
         if self.from_file:
             logger.info("[text encoder] streamed from the file a layer at a time (this computer's RAM can't hold "
                         "the whole encoder)")
+        cache_trace.mark("place norm" if self.stream else "place model", device=self.device)
         if self.stream:
             model.norm.to(self.device)      # the embedding and the layers stay on the CPU between passes
         else:
@@ -455,8 +523,10 @@ class MOSSTextEncoder:
     @torch.no_grad()
     def encode_one(self, prompt: str) -> torch.Tensor:
         """prompt -> (L, 4096) bf16 on CPU, L the formatted prompt's real token count (at most 4096)."""
-        ids = self.token_ids(prompt).to(self.device)
-        return self.model(ids)[0].to(torch.bfloat16).cpu()
+        ids = self.token_ids(prompt)
+        if self.stream:
+            return self._streamed([ids])[0]
+        return self.model(ids.to(self.device))[0].to(torch.bfloat16).cpu()
 
     def encode(self, prompts):
         prompts = [prompts] if isinstance(prompts, str) else list(prompts)
@@ -477,7 +547,11 @@ class MOSSTextEncoder:
         """One layer-major pass: every caption through layer 0, then layer 1, ... (Qwen35TextModel.forward per
         caption, the layers moved to the GPU in turn)."""
         m = self.model
+        if not ids:
+            return []
+        cache_trace.mark("embedding lookup and transfer", captions=len(ids))
         xs = [m.embed_tokens(i).to(self.device) for i in ids]
+        cache_trace.mark("rotary embeddings")
         ropes = [m.rope(x.shape[1], x.device, x.dtype) for x in xs]
         for li, layer in enumerate(m.layers):
             if self.from_file:      # this layer's weights from the file, straight in; strict, so a gap fails loudly
@@ -485,7 +559,13 @@ class MOSSTextEncoder:
                 sd = read_text_state_dict(self.path, self.dtype, want=lambda n: n.startswith(pre))
                 layer.load_state_dict({k[len(pre):]: v for k, v in sd.items()}, strict=True, assign=True)
                 del sd
+            cache_trace.mark("move layer", layer=li, device=self.device)
             layer.to(self.device)
-            xs = [layer(x, c, s) for x, (c, s) in zip(xs, ropes)]
-            layer.to("meta" if self.from_file else "cpu")
+            try:
+                cache_trace.mark("forward layer", layer=li)
+                xs = [layer(x, c, s) for x, (c, s) in zip(xs, ropes)]
+            finally:
+                cache_trace.mark("release layer", layer=li)
+                layer.to("meta" if self.from_file else "cpu")
+        cache_trace.mark("final norm and CPU copy")
         return [m.norm(x)[0].to(torch.bfloat16).cpu() for x in xs]

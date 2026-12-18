@@ -192,6 +192,10 @@ def main():
     desc = get(args.family)
     if desc is None or not desc.training_ready:
         raise SystemExit(f"unknown or untrainable family {args.family!r}")
+    trace = None
+    if args.stage == "text" and desc.key == "moss_image" and os.environ.get("FIZGIG_MOSS_TEXT_TRACE") == "1":
+        from fizgig.moss_image import cache_trace as trace
+        trace.start()
     driver = desc.load_driver()
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     if device.type == "cuda":            # weighed here: on the card this stage runs on, at the moment it starts
@@ -238,6 +242,8 @@ def main():
             release_between_pictures()
         encode_datasets(datasets, encode, args)
     else:
+        if trace:
+            trace.mark("prepare text cache", batch_size=args.batch_size, device=device)
         from fizgig.scripts.cache_text import post_process, prepare_cache_files_and_paths, process_batches
         if pairs and not args.slider:
             te = driver.load_reference_text_encoder(args.model, device)
@@ -247,13 +253,25 @@ def main():
         if args.batch_size is None:
             args.batch_size = 8
         files, paths = prepare_cache_files_and_paths(datasets)
+        if trace:
+            trace.mark("load text encoder", checkpoint=os.path.basename(args.model))
         te = driver.load_text_encoder(args.model, device)
+        if trace:
+            trace.mark("encoder ready")
 
         def encode(batch):
+            if trace:
+                trace.mark("encode", captions=len(batch))
             for it, c in zip(batch, driver.encode_text(te, [it.caption for it in batch])):
+                if trace:
+                    trace.mark("save conditioning")
                 save_cond(desc, it, c)
         process_batches(args, datasets, files, paths, encode)
+        if trace:
+            trace.mark("unload encoder")
         driver.unload_text_encoder(te)
+        if trace:
+            trace.mark("post process")
         post_process(datasets, files, paths, args.keep_cache)
         drop_stale_caption_lines(datasets, paths, args.keep_cache)
 

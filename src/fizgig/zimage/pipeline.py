@@ -27,7 +27,7 @@ class TextEncoder:
     def __init__(self, path, device, dtype=torch.bfloat16, tokenizer=None, int8=False):
         """int8: the Linears as 8-bit weights with one scale per 64 (Qwen Image 2.1's and Flux 3's), about 4.5 GB
         instead of 8, for a card that can't hold the bf16 encoder with room to run; matmuls stay bf16."""
-        from safetensors.torch import load_file
+        from fizgig.utils.checkpoint import load_file
         from transformers import AutoTokenizer, Qwen3Config, Qwen3Model
         from fizgig.utils.hf_cache import from_pretrained_cache_first
         # cache first: from_pretrained asks the Hub on every call, so a cached tokenizer would still fail offline or

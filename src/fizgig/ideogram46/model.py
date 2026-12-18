@@ -362,7 +362,7 @@ def is_convrot(path) -> bool:
     import os
     if not (isinstance(path, str) and os.path.isfile(path) and path.endswith(".safetensors")):
         return False
-    from safetensors import safe_open
+    from fizgig.utils.checkpoint import safe_open
     with safe_open(path, "pt") as f:
         return any(k.endswith(".comfy_quant") for k in f.keys())
 
@@ -380,7 +380,7 @@ def _files(path):
 def load_ideogram46_dit(path, device="cuda", dtype=torch.bfloat16, keep_convrot=True) -> Ideogram46DiT:
     """The ComfyUI single file (bf16, or int8 ConvRot kept as ConvRotInt8Linear / decoded with keep_convrot=False),
     or the diffusers shards (a folder or its index.json). Strict key match."""
-    from safetensors.torch import load_file
+    from fizgig.utils.checkpoint import load_file
 
     from fizgig.minimax.convrot import ConvRotInt8Linear, dequantize_int8_convrot, parse_comfy_quant
     sd = {}

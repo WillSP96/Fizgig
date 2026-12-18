@@ -29,6 +29,7 @@ class Watch:
     """The lines of a stage as they stream: which kind of memory message it printed (GPU or system RAM)."""
 
     def __init__(self):
+        self.moss_mapping = self.mapping_error = False
         self.gpu = self.ram = False
         self.plan = None                 # (precision, block swap) the trainer's Auto plan chose, when it said
 
@@ -37,11 +38,33 @@ class Watch:
         if m:
             self.plan = (m.group(1), int(m.group(2)))
         low = str(line).lower()
+        if "[moss text] mapping encoder weights on windows" in low:
+            self.moss_mapping = True
+        elif "[moss text] encoder mapping complete" in low:
+            self.moss_mapping = False
+        if self.moss_mapping and any(s in low for s in (
+                "os error 1455", "winerror 1455", "paging file is too small", "invalid python storage")):
+            self.mapping_error = True
         # the GPU's first: torch.OutOfMemoryError ends in "memoryerror" too
         if any(m in low for m in GPU_MARKS) or ("out of memory" in low and "cpu" not in low):
             self.gpu = True
         elif any(m in low for m in RAM_MARKS):
             self.ram = True
+
+
+def mapping_advice(ret, watch):
+    """Use the cache child's stage markers. An access violation alone cannot diagnose an OOM."""
+    if not ret or not watch.moss_mapping:
+        return ""
+    if watch.mapping_error:
+        reason = "Windows could not map the MOSS text encoder into memory."
+    elif ret & 0xFFFFFFFF == 0xC0000005:
+        reason = "A native access violation occurred while mapping the MOSS text encoder. The cause is uncertain."
+    else:
+        return ""
+    return (reason + " Try FIZGIG_WINDOWS_MEMORY_GUARD=1 for direct checkpoint reads. "
+            "To stream MOSS encoder layers from disk as well, set FIZGIG_TE_FROM_FILE=1 before launch. "
+            "Changing transformer precision does not change the text encoder file.")
 
 
 def classify(ret, watch, stopped=False, platform=None):

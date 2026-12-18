@@ -300,7 +300,7 @@ class Fibo2Driver(FamilyDriver):
         the host never holds the whole 16 GB checkpoint and the allocator's high-water mark is one tensor. The
         sharded repo reaches the same model by the branch above; both are the same weights, and the export
         re-fuses on the way out."""
-        from safetensors import safe_open
+        from fizgig.utils.checkpoint import safe_open
         tgt = torch.device(str(device))
         filled, unknown = set(), []
         with safe_open(path, framework="pt") as f:

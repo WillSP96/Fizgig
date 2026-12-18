@@ -85,7 +85,7 @@ class _TextEncoder:
     """Qwen3 0.6B (base) from its single file, with the Qwen and T5 tokenizers."""
 
     def __init__(self, path, device):
-        from safetensors.torch import load_file
+        from fizgig.utils.checkpoint import load_file
         from transformers import Qwen3Config, Qwen3Model
         self.tok, self.t5 = _tokenizers()
         model = Qwen3Model(Qwen3Config(**QWEN3_06B))
@@ -119,7 +119,7 @@ class AnimaDriver(FamilyDriver):
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
         from accelerate import init_empty_weights
-        from safetensors.torch import load_file
+        from fizgig.utils.checkpoint import load_file
         from fizgig.anima.model import Anima
         sd = {_strip(k): v.to(DTYPE) for k, v in load_file(path).items()}
         n = block_count(sd)

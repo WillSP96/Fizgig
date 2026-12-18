@@ -496,7 +496,7 @@ def convert_comfy_state_dict(sd):
 def load_zimage_dit(path, device="cpu", dtype=torch.bfloat16):
     """The DiT from a ComfyUI single file (or the reference names), frozen, in `dtype`."""
     from accelerate import init_empty_weights
-    from safetensors.torch import load_file
+    from fizgig.utils.checkpoint import load_file
     with init_empty_weights():
         dit = ZImageTransformer2DModel()
     sd = convert_comfy_state_dict({k: v.to(dtype) for k, v in load_file(path).items()})

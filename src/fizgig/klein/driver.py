@@ -38,7 +38,7 @@ def _is_fp8_file(path) -> bool:
     """True when the DiT file stores weights in fp8 (BFL's / Comfy-Org's pre-quantised Klein files - BFL's base
     keeps the attention weights bf16 and the MLPs fp8)."""
     try:
-        from safetensors import safe_open
+        from fizgig.utils.checkpoint import safe_open
         with safe_open(path, framework="pt") as f:
             return any(f.get_slice(k).get_dtype().startswith("F8") for k in f.keys() if k.endswith(".weight"))
     except Exception:

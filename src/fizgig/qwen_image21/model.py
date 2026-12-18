@@ -503,7 +503,7 @@ def is_convrot(path) -> bool:
     import os
     if not (isinstance(path, str) and os.path.isfile(path) and path.endswith(".safetensors")):
         return False
-    from safetensors import safe_open
+    from fizgig.utils.checkpoint import safe_open
     with safe_open(path, "pt") as f:
         return any(k.endswith(".comfy_quant") for k in f.keys())
 
@@ -537,7 +537,7 @@ def load_qwen21_dit(path, device="cuda", dtype=torch.bfloat16, config=None, keep
     import glob
     import os
 
-    from safetensors.torch import load_file
+    from fizgig.utils.checkpoint import load_file
     files = []
     if os.path.isdir(path):
         files = sorted(glob.glob(os.path.join(glob.escape(path), "*.safetensors")))
