@@ -614,8 +614,15 @@ def caption_sets() -> list:
         return []
 
 
-def caption_set_path(name) -> str:
-    name = str(name or "").strip()
+_CAPTION_NAME_ERROR = "That name can't be used for a file. Try a shorter one, without tabs or line breaks."
+
+
+def caption_set_path(name, *, writing=False) -> str:
+    name = str(name or "")
+    # Linux accepts these characters. Keep existing files accessible for cleanup.
+    if writing and any(c in name for c in "\t\r\n"):
+        raise ValueError(_CAPTION_NAME_ERROR)
+    name = name.strip()
     if not name or any(c in name for c in '<>:"/\\|?*') or name.startswith("."):
         raise ValueError('A name can\'t be empty or hold < > : " / \\ | ? *')
     return os.path.join(CAPTION_SETS_DIR, name + ".txt")
@@ -625,7 +632,7 @@ def caption_set(action, name, text="", new="", overwrite=False) -> dict:
     """One saved instruction: "load" -> {text}; "save" (exists: True when the name is taken and overwrite isn't
     set), "delete" and "rename" (to `new`; exists: True when that name is taken) -> {ok, sets}. ValueError says
     what's wrong in words for the page."""
-    p = caption_set_path(name)
+    p = caption_set_path(name, writing=action == "save")
     if action == "load":
         try:
             with open(p, encoding="utf-8") as f:
@@ -642,13 +649,13 @@ def caption_set(action, name, text="", new="", overwrite=False) -> dict:
             os.makedirs(CAPTION_SETS_DIR, exist_ok=True)
             with open(p, "w", encoding="utf-8", newline="\n") as f:
                 f.write(text + "\n")
-        except OSError:                  # a name the disk won't take (far too long, a tab or a line break in it)
-            raise ValueError("That name can't be used for a file. Try a shorter one, without tabs or line breaks.")
+        except OSError:
+            raise ValueError(_CAPTION_NAME_ERROR)
     elif action == "delete":
         if os.path.isfile(p):
             os.remove(p)
     elif action == "rename":
-        q = caption_set_path(new)
+        q = caption_set_path(new, writing=True)
         if not os.path.isfile(p):
             raise ValueError("That saved instruction isn't there any more.")
         if os.path.normcase(p) != os.path.normcase(q) and os.path.exists(q):
@@ -656,7 +663,7 @@ def caption_set(action, name, text="", new="", overwrite=False) -> dict:
         try:
             os.replace(p, q)             # the same name in other capitals renames in place
         except OSError:
-            raise ValueError("That name can't be used for a file. Try a shorter one, without tabs or line breaks.")
+            raise ValueError(_CAPTION_NAME_ERROR)
     else:
         raise ValueError("Unknown action.")
     return {"ok": True, "sets": caption_sets()}

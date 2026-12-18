@@ -53,9 +53,17 @@ def test_a_name_the_disk_wont_take_is_refused_in_words(sets):
     """A name far too long, or with a tab or line break pasted into it, is answered with a sentence for the page,
     not an unhandled error."""
     server.caption_set("save", "ok", text="x")
-    for bad in ("a" * 300, "tab" + chr(9) + "name", "new" + chr(10) + "line"):
+    for bad in ("a" * 300, "tab\tname", "new\nline", "carriage\rreturn"):
         with pytest.raises(ValueError, match="can't be used for a file"):
             server.caption_set("save", bad, text="x")
         with pytest.raises(ValueError, match="can't be used for a file"):
             server.caption_set("rename", "ok", new=bad)
     assert server.caption_sets() == ["ok"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot create this legacy filename")
+def test_existing_name_with_tab_can_be_recovered(sets):
+    sets.mkdir()
+    (sets / "old\tname.txt").write_text("original", encoding="utf-8")
+    assert server.caption_set("load", "old\tname") == {"text": "original"}
+    assert server.caption_set("rename", "old\tname", new="fixed")["sets"] == ["fixed"]
