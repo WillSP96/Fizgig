@@ -18,6 +18,3 @@ src/fizgig/assets/qwen3vl_tokenizer/** -text
 # files themselves pure ASCII too: a UTF-8 dash in a REM line swallowed the next line there.
 *.bat text eol=crlf
 *.cmd text eol=crlf
-
-benchmarks/oftv2/** text eol=lf
-benchmarks/oftv2/**/*.webp binary
