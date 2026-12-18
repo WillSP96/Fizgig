@@ -1,5 +1,63 @@
 # Fizgig news
 
+## 16 Dec 2026: An Ideogram training crash fixed, and one set of sample prompts for a whole queue
+
+**Ideogram 4.6 trains again from the smaller download.** A run from ComfyUI's int8 file on a card that needs block swap stopped at its first step. That's fixed, and for Qwen Image 2.1's int8 file too.
+
+**`{trigger}` in sample prompts.** Write `{trigger}` in a prompt on the Samples tab and each run puts its own trigger word there, so one set of prompts serves every run in a queue.
+
+**Also:** switching models keeps your preset, Studio remembers which model it renders with, the Learning Rate box says what a bigger dataset needs, and a round of smaller fixes.
+
+[Fizgig v9.9.7 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.7)
+
+## 11 Dec 2026: A better Ideogram training adapter, and Krea 2 fine-tuning on a B300
+
+**Ideogram 4.6 gets a better training adapter.** It's smaller (rank 4, 1,000 steps) and gave better likeness, more real skin texture and lighting that follows the prompt more closely. The updater switches you over.
+
+**A full fine-tune, measured on two cards.** I fine-tuned Krea 2 on 2,102 public-domain paintings on an NVIDIA B300 and an RTX 5090, and trained a LoRA on the same data. For a full fine-tune the B300 is a hell of a card: the same training took 49 minutes on it and 7.7 hours on the 5090, and cost about 30% less. For a LoRA, a 5090 is the better buy. [Read the write-up](B300_FINETUNE.md), with the pictures, times, costs and settings. RunPod asked for the test and provided the GPU credits. They asked for my own honest results and opinion, and offered none of their own.
+
+**In Fizgig:** a new ✨ Krea 2 Fine-tune preset with the settings from those runs, and the B300 in the Pods tab's list of cards.
+
+[Fizgig v9.9.6 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.6)
+
+## 10 Dec 2026: Ideogram 4.6 training adapter
+
+**A training adapter for Ideogram 4.6.** Following last night's release of Ideogram 4.6 support, Ideogram LoRAs and fine-tunes now train with Fizgig's own training adapter, as Qwen Image 2.1 and Z-Image Turbo do. Results are much improved: skin keeps its real texture through training, and likeness arrives sooner.
+
+**Downloads with the other Ideogram files**, and the updater adds it for anyone who already has Ideogram 4.6.
+
+[Fizgig v9.9.5 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.5)
+
+## 9 Dec 2026: Ideogram 4.6
+
+**Ideogram 4.6 trains in Fizgig.** Ideogram's 9.3B text-to-image and editing model: Standard LoRA, LoKR, sliders, edit LoRAs from before/after pairs and full fine-tunes, with a Fast preset at rank 16. It renders in 12 steps without CFG, matching Ideogram's own code, and Studio has all 34 blocks with a block chart and Identity / Look presets.
+
+**From 8 GB cards.** Auto fits it to 8 GB (INT8 with block swap), 12 GB (NF4), 16 GB (INT8) and 24 GB and up (bf16). If you have Qwen Image 2.1 or Klein / Flux 3, you only download the main model. It is under Ideogram's non-commercial licence: accept it on Hugging Face and add your token in Preferences.
+
+**Also:** All blocks + / − in Studio (@DarkAlchy), a choice of Krea 2 block swap ring (@knoic), each optimizer keeps its own args (@DanPli), and .avif pictures in every prep tool.
+
+[Fizgig v9.9.4 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.4)
+
+## 4 Dec 2026: Faster masked training, and Prodigy + Schedule-Free
+
+**Send less of the background.** With masked training, a new row sends only half or a quarter of the background through the model each step, re-drawn every step, while your subject always goes through. Steps were up to 30% faster in our tests.
+
+**Prodigy + Schedule-Free in Optimizer Type**, with a recipe from a year of use, thanks to @DanPli. Krea 2 gets two speed options from @knoic: Attention without padding, and Compile Blocks with Faster block swap.
+
+**Also:** the Captions tab opens fast on big folders (@spaghettified26), Vimoo clip previews survive running out of memory (@Hell-Bent-Fox), Flux 3 trains on AMD cards (@PanosPetrou), and updates can skip other models' files (@Elzoz92).
+
+[Fizgig v9.9.3 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.3)
+
+## 2 Dec 2026: Anima Turbo previews and Anima 2.9B
+
+**Anima LoRAs preview on Anima Turbo.** CircleStone Labs' new distilled model is where their card says to start generating, so your Base LoRA now previews there: 10 steps, no CFG. A tick on the Samples tab previews on Base instead.
+
+**Anima 2.9B trains as its own model.** The community 40-block expansion of Anima takes LoRAs and full fine-tunes, with Anima's text encoder, VAE and presets. Thanks to @xiaofange-hash for asking.
+
+**A seed for any sample prompt, and one caption for a regularisation set.** End a Samples line with `--seed 77` to fix its seed; give a regularisation folder one caption instead of a file per picture. Thanks to @NiceDragon8066. Pictures dropped on Image Prep or Captions now go into your training folder, thanks to @AlonDan.
+
+[Fizgig v9.9.2 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.2)
+
 ## 30 Nov 2026: Compile Blocks with masked training works on pods
 
 **Masked runs compile on pods again.** With masked training and "Outside the mask, keep the model's own picture" on, a compiled run on a pod stopped at its first step asking for a C++ compiler. It now trains, with every compiled step on the GPU. Thanks to @rsccooperinc and @CoreyCorza, whose log found it.

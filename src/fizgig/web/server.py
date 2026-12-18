@@ -602,6 +602,66 @@ def prompt_set_path(name) -> str:
     return os.path.join(PROMPT_SETS_DIR, name + ".txt")
 
 
+CAPTION_SETS_DIR = os.path.join(PRESETS_DIR, "caption_instructions")
+
+
+def caption_sets() -> list:
+    """The Captions tab's saved instructions, by name (presets/caption_instructions/<name>.txt): a captioner's
+    instruction kept under a name of your own, to load into any task's instructions box (#461)."""
+    try:
+        return sorted((f[:-4] for f in os.listdir(CAPTION_SETS_DIR) if f.endswith(".txt")), key=str.lower)
+    except OSError:
+        return []
+
+
+def caption_set_path(name) -> str:
+    name = str(name or "").strip()
+    if not name or any(c in name for c in '<>:"/\\|?*') or name.startswith("."):
+        raise ValueError('A name can\'t be empty or hold < > : " / \\ | ? *')
+    return os.path.join(CAPTION_SETS_DIR, name + ".txt")
+
+
+def caption_set(action, name, text="", new="", overwrite=False) -> dict:
+    """One saved instruction: "load" -> {text}; "save" (exists: True when the name is taken and overwrite isn't
+    set), "delete" and "rename" (to `new`; exists: True when that name is taken) -> {ok, sets}. ValueError says
+    what's wrong in words for the page."""
+    p = caption_set_path(name)
+    if action == "load":
+        try:
+            with open(p, encoding="utf-8") as f:
+                return {"text": f.read().strip()}
+        except OSError:
+            raise ValueError("That saved instruction's file can't be read.")
+    if action == "save":
+        text = str(text or "").strip()
+        if not text:
+            raise ValueError("Type the instructions first.")
+        if os.path.exists(p) and not overwrite:
+            return {"exists": True}
+        try:
+            os.makedirs(CAPTION_SETS_DIR, exist_ok=True)
+            with open(p, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text + "\n")
+        except OSError:                  # a name the disk won't take (far too long, a tab or a line break in it)
+            raise ValueError("That name can't be used for a file. Try a shorter one, without tabs or line breaks.")
+    elif action == "delete":
+        if os.path.isfile(p):
+            os.remove(p)
+    elif action == "rename":
+        q = caption_set_path(new)
+        if not os.path.isfile(p):
+            raise ValueError("That saved instruction isn't there any more.")
+        if os.path.normcase(p) != os.path.normcase(q) and os.path.exists(q):
+            return {"exists": True}
+        try:
+            os.replace(p, q)             # the same name in other capitals renames in place
+        except OSError:
+            raise ValueError("That name can't be used for a file. Try a shorter one, without tabs or line breaks.")
+    else:
+        raise ValueError("Unknown action.")
+    return {"ok": True, "sets": caption_sets()}
+
+
 def _code_stamp():
     """The newest change to the web UI's server code (and the shared modules it runs): a page served after an update
     while this server still runs the old code is told to restart it."""
@@ -1169,8 +1229,9 @@ def _multi_person_notes(vals, image_folder, multi_person=True):
         notes[f"_subject{n}_as"] = "\n".join(lines)
     notes["__placeholders"] = found
     if multi_person and fused_rules:          # the previews' prompts, as they will be read
+        from fizgig.families.sample_prompts import with_trigger
         prompts = [ln.strip() for ln in str(vals.get("SAMPLE_PROMPT") or "").splitlines() if ln.strip()]
-        read = [mp.fuse(p, fused_rules) for p in prompts]
+        read = [mp.fuse(with_trigger(p, vals.get("CAPTION_TRIGGER_WORD")), fused_rules) for p in prompts]
         if any(a != b for a, b in zip(prompts, read)):
             notes["SAMPLE_PROMPT"] = "Previews will use: " + " | ".join(read)
     same = sorted({c for c in classes if classes.count(c) > 1})
@@ -2307,7 +2368,7 @@ def _start_ai_captions(b):
         ext=captions.caption_ext(b.get("ext")), threshold=float(b.get("threshold") or 0.35),
         leave_out=str(b.get("leave_out") or ""), underscores=bool(b.get("underscores")),
         add_line=bool(b.get("add_line")), first_line=bool(b.get("first_line")) and bool(only),
-        clip_frames=int(b.get("clip_frames") or 1))
+        clip_frames=int(b.get("clip_frames") or 1), revise=bool(b.get("revise")))
 
 
 def _queue_starter(item):
@@ -2592,6 +2653,7 @@ _SONG = {".wav", ".mp3", ".flac", ".m4a"}
 
 _AUDIO = {".wav", ".mp3", ".flac", ".m4a"}
 _IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".gif"}
+_NOT_TRAINED = {".gif", ".webm"}      # served as media, but no model trains on them: the Captions tab leaves them out
 
 
 def _audio_seconds(path):
@@ -2650,9 +2712,21 @@ def run_prompts(out_dir, name) -> list:
     norm = lambda p: os.path.normcase(os.path.abspath(p or "."))
     for r in history.runs():
         if (r.get("lora") or "") == name and norm(r.get("output_dir")) == norm(out_dir):
-            text = str((r.get("values") or {}).get("SAMPLE_PROMPT") or "")
-            return [ln.strip() for ln in text.splitlines() if ln.strip()]
+            from fizgig.families.sample_prompts import with_trigger
+            vals = r.get("values") or {}
+            text = str(vals.get("SAMPLE_PROMPT") or "")              # {trigger}: as its previews read it (#455)
+            lines = [with_trigger(ln.strip(), vals.get("CAPTION_TRIGGER_WORD")) for ln in text.splitlines() if ln.strip()]
+            return [ln for ln in lines if ln]
     return []
+
+
+def run_trigger(name) -> str:
+    """The trigger word the newest run of this LoRA name trained with (its recorded settings), "" for none."""
+    for r in history.runs():
+        if (r.get("lora") or "") == name:
+            t = str((r.get("values") or {}).get("CAPTION_TRIGGER_WORD") or "").strip().rstrip(",").strip()
+            return "" if t.lower() == "trigger_word" else t
+    return ""
 
 
 _SAMPLE_STAMP = re.compile(r"_e\d{6}_\d{2}_(\d{14})_\d+(?:_s\d{3})?\.\w+$")
@@ -3068,14 +3142,39 @@ def _upload_top(dest, single):
     if single:
         return dest
     root = uploads_root()
-    rel = os.path.relpath(dest, root)
+    try:
+        rel = os.path.relpath(dest, root)
+    except ValueError:                   # another drive (the training folder an upload added to)
+        return dest
     return os.path.join(root, rel.split(os.sep)[0]) if not rel.startswith("..") else dest
 
 
-def _upload_target(folder, name, single):
-    """(name, ext, the folder it goes into, its half-written .part) - every check an upload goes through."""
+def training_folder_now() -> str:
+    """The training folder the page has picked (Start), as the server keeps it ("" = none)."""
+    return str(load_last_used().get("image_folder") or load_state().get("image_folder") or "")
+
+
+def _into_training(into):
+    """An upload's own folder when it adds to the training folder (#392: pictures dropped on Image Prep or Captions):
+    only the training folder picked now, and only a folder that is there."""
+    now = training_folder_now()
+    same = lambda a, b: os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+    if not (now and into and same(into, now) and os.path.isdir(now)):
+        raise ValueError("Pictures can only be added to the training folder picked on Start.")
+    return os.path.abspath(now)
+
+
+def _upload_target(folder, name, single, into=""):
+    """(name, ext, the folder it goes into, its half-written .part) - every check an upload goes through. `into`: the
+    training folder, added to (pictures, clips, songs and captions, never a zip; a different file of the same name is
+    refused, never replaced)."""
     name = _upload_name(name, "File name")
     ext = os.path.splitext(name)[1].lower()
+    if into:
+        if ext not in UPLOAD_EXTS - {".zip"}:
+            raise ValueError(f"{name}: only pictures, .mp4 clips, songs and caption files can be added here.")
+        dest = _into_training(into)
+        return name, ext, dest, os.path.join(dest, f".{name}.part")
     if single:
         if ext not in UPLOAD_FILE_EXTS:
             raise ValueError(f"{name}: not a LoRA (.safetensors), face model (.onnx), picture, clip or song.")
@@ -3090,24 +3189,28 @@ def _upload_target(folder, name, single):
     return name, ext, dest, os.path.join(dest, f".{name}.part")
 
 
-def upload_status(folder, name, single, size, mtime=None):
+def upload_status(folder, name, single, size, mtime=None, into=""):
     """For a resumed upload: how much of the file is already here (its .part), or done (the file itself: the same
     size and the same modified time - an edited caption of the same length is sent again), so the page sends only
     the rest - or nothing."""
-    name, ext, dest, tmp = _upload_target(folder, name, single)
+    name, ext, dest, tmp = _upload_target(folder, name, single, into)
     final = os.path.join(dest, name)
     same_time = mtime is not None and os.path.isfile(final) and abs(os.path.getmtime(final) - mtime) < 2
     if ext != ".zip" and os.path.isfile(final) and os.path.getsize(final) == size and same_time:
-        return {"have": size, "done": True, "path": final, "folder": _upload_top(dest, single)}
+        return {"have": size, "done": True, "path": final, "folder": dest if into else _upload_top(dest, single)}
+    if into and os.path.exists(final):
+        raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
     have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
     return {"have": have if have <= size else 0, "done": False}
 
 
-def save_chunk(folder, name, rfile, length, offset, total, single=False, mtime=None):
+def save_chunk(folder, name, rfile, length, offset, total, single=False, mtime=None, into=""):
     """One piece of a file at `offset` (a big upload goes up in pieces, so a dropped connection costs one piece, not
     the file); the last piece finishes it exactly as a whole-file upload. A piece that doesn't follow on from what
     is here is refused with what is here, so the page carries on from there."""
-    name, ext, dest, tmp = _upload_target(folder, name, single)
+    name, ext, dest, tmp = _upload_target(folder, name, single, into)
+    if into and offset == 0 and os.path.exists(os.path.join(dest, name)):
+        raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
     os.makedirs(dest, exist_ok=True)
     have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
     if offset != (0 if offset == 0 else have):
@@ -3774,6 +3877,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"builtin": built, "user": [n for n in user_presets(desc) if n not in built]})
         if path == "/api/prompt_sets":           # the Samples tab's saved prompt sets
             return self.json({"sets": prompt_sets()})
+        if path == "/api/caption_sets":          # the Captions tab's saved instructions
+            return self.json({"sets": caption_sets()})
         if path == "/api/runs/next_name":           # the next free name for another run of the same thing (name_2)
             return self.json({"name": next_run_name((qs.get("name") or [""])[0], (qs.get("dir") or [""])[0])})
         if path == "/api/studio/families":
@@ -4134,7 +4239,7 @@ class Handler(BaseHTTPRequestHandler):
                 mt = (qs.get("mtime") or [""])[0]
                 return self.json(upload_status((qs.get("folder") or [""])[0], (qs.get("name") or [""])[0],
                                                bool((qs.get("single") or [""])[0]), int((qs.get("size") or ["0"])[0]),
-                                               float(mt) if mt else None))
+                                               float(mt) if mt else None, (qs.get("into") or [""])[0]))
             except ValueError as e:
                 return self.json({"error": str(e)}, 400)
         if path == "/api/upload/root":
@@ -4201,8 +4306,10 @@ class Handler(BaseHTTPRequestHandler):
                                                  (qs.get("dataset") or [""])[0]))
         if path == "/api/likeness":                 # the gallery's likeness scores (resumes the scorer)
             from fizgig.web import gallery_likeness
-            return self.json(gallery_likeness.state((qs.get("dir") or [""])[0], (qs.get("run") or [""])[0],
-                                                    (qs.get("dataset") or [""])[0]))
+            run = (qs.get("run") or [""])[0]
+            st = gallery_likeness.state((qs.get("dir") or [""])[0], run, (qs.get("dataset") or [""])[0])
+            # the epochs' likeness counts the previews whose prompt has the trigger, when only some do (#420)
+            return self.json({**st, "trigger": run_trigger(run) if run else ""})
         if path == "/api/thumb":
             p = (qs.get("path") or [""])[0]
             if os.path.splitext(p)[1].lower() not in _PIC or not os.path.isfile(p):
@@ -4445,7 +4552,7 @@ class Handler(BaseHTTPRequestHandler):
         lower = {n.lower(): n for n in names}
         for n in names:
             stem, e = os.path.splitext(n)
-            if e.lower() not in MEDIA or not keep(n) or is_mask_file(n):
+            if e.lower() not in MEDIA or e.lower() in _NOT_TRAINED or not keep(n) or is_mask_file(n):
                 continue
             cap = os.path.join(folder, stem + ext)
             try:
@@ -4453,8 +4560,14 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 text = None
             p = os.path.join(folder, n)
+            try:
+                mtime = os.path.getmtime(p)
+            except OSError:                                  # gone since the listdir: no time, but not a failed list
+                mtime = None
             mask = mask_for_stem(folder, stem, lower)        # masked training: the picture's mask, shown on its row
-            out.append((n, p, {"caption": text, "size": _media_size(p),
+            # its own time rides along so the address names this exact file: mediaFor appends it as &v=, which is
+            # what lets the browser keep the picture across a re-render - a Sort click, a search, a page turn
+            out.append((n, p, {"caption": text, "size": _media_size(p), "time": mtime,
                                **({"mask": os.path.basename(mask)} if mask else {})}))
         return pair_songs(out)
 
@@ -4572,7 +4685,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 d = save_chunk(g("folder"), g("name"), self.rfile, int(self.headers.get("Content-Length") or 0),
                                int(g("offset") or 0), int(g("total") or 0), single=bool(g("single")),
-                               mtime=float(g("mtime")) if g("mtime") else None)
+                               mtime=float(g("mtime")) if g("mtime") else None, into=g("into"))
                 if d.get("saved") and g("single"):
                     d["path"] = os.path.join(d["folder"], d["saved"][0])
                 return self.json(d)
@@ -4711,7 +4824,8 @@ class Handler(BaseHTTPRequestHandler):
                                 checkpoint_file=bool(ckf and os.path.isfile(ckf)),
                                 base_file=pref_path(prefs, dit) if dit else "",
                                 checkpoint_path=ckf if ckf and os.path.isfile(ckf) else "",
-                                look_file=bool(lkf and os.path.isfile(lkf)), look_fetch=("", None) if oft else _look_fetch(desc, vals, lkf))
+                                look_file=bool(lkf and os.path.isfile(lkf)), look_fetch=("", None) if oft else _look_fetch(desc, vals, lkf),
+                                send_only=str(prefs.get("send_only_block_swap", "0")).strip() in ("1", "True", "true"))
                 if getattr(desc, "preview_small_card_option", 0):   # Faster, smaller previews: cards under 20 GB
                     vt = _stats["vram"][1]
                     if vt and vt / 1e9 >= 20.0 and "FAMILY_PREVIEW_SMALL" not in st["hidden"]:
@@ -4731,7 +4845,8 @@ class Handler(BaseHTTPRequestHandler):
                         busy = _run["proc"] is not None and _run["proc"].poll() is None
                     bn, bpend = batch_plan.line(desc, vals, gpu_env(dict(os.environ, PYTHONPATH=os.path.join(
                         BASE_DIR, "src")), prefs), busy=busy,
-                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)))
+                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)),
+                        send_only=str(prefs.get("send_only_block_swap", "0")).strip() in ("1", "True", "true"))
                     if bn:
                         st["notes"]["BLOCKS_SWAP" if oft else "BATCH_SIZE"] = bn
                     st["pending"] = st.get("pending") or bpend
@@ -4766,6 +4881,13 @@ class Handler(BaseHTTPRequestHandler):
                               {k: v for k, v in vals.items() if not str(k).startswith("__") and k != "H3_TRAIN_BASE"},
                               f, indent=4)
                 return self.json({"ok": True, "user": user_presets(desc)})
+            if path in ("/api/caption_set", "/api/caption_set/save", "/api/caption_set/delete",
+                        "/api/caption_set/rename"):
+                try:
+                    return self.json(caption_set(path.rsplit("/", 1)[1].replace("caption_set", "load"), b.get("name"),
+                                                 text=b.get("text"), new=b.get("new"), overwrite=bool(b.get("overwrite"))))
+                except ValueError as e:
+                    return self.json({"error": str(e)}, 400)
             if path in ("/api/prompt_set", "/api/prompt_set/save", "/api/prompt_set/delete"):
                 try:
                     p = prompt_set_path(b.get("name"))
@@ -5039,6 +5161,10 @@ class Handler(BaseHTTPRequestHandler):
                         _run["values"] = {**(_run.get("values") or {}), **ok_keys}
                 side = os.path.join(out, ".sample_override.json")
                 prompts = [ln.strip() for ln in str(b.get("prompts") or "").splitlines() if ln.strip()]
+                from fizgig.families.sample_prompts import with_trigger
+                with _lock:                      # {trigger}: the running run's trigger word (#455)
+                    _trig = str((_run.get("values") or {}).get("CAPTION_TRIGGER_WORD") or "")
+                prompts = [p for p in (with_trigger(ln, _trig) for ln in prompts) if p]
                 if not b.get("on") or not prompts:
                     try:
                         os.remove(side)
@@ -5166,6 +5292,13 @@ class Handler(BaseHTTPRequestHandler):
                         _lan_announce(_LAN_PORT[0])
                 return self.json({"ok": True})
             if path == "/api/state":
+                if b.get("fresh_training"):               # a different training folder: its subjects and
+                    from fizgig.families.form import fresh_training   # regularisation start over, every model
+                    with _lock:
+                        st = load_state()
+                        if isinstance(st.get("values"), dict):
+                            st["values"] = fresh_training(st["values"])
+                            _write_json(STATE_FILE, st)
                 one = b.get("model_values")
                 if isinstance(one, dict) and one.get("family") and isinstance(one.get("values"), dict):
                     with _lock:                         # one model's settings, merged into the saved ones

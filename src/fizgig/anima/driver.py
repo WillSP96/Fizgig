@@ -53,6 +53,12 @@ def _strip(key):
     return key
 
 
+def block_count(keys):
+    """The DiT's block count from its weight names (blocks.N.* after _strip): 28 for Anima, 40 for Anima 2.9B."""
+    ids = {int(k.split(".")[1]) for k in keys if k.startswith("blocks.") and k.split(".")[1].isdigit()}
+    return max(ids) + 1 if ids else 0
+
+
 def _batched(key, v):
     """qwen (Lq, 1024) -> (1, Lq, 1024); t5_ids (Lt,) -> (1, Lt)."""
     return v if v.dim() == (3 if key == "qwen" else 2) else v[None]
@@ -115,9 +121,16 @@ class AnimaDriver(FamilyDriver):
         from accelerate import init_empty_weights
         from safetensors.torch import load_file
         from fizgig.anima.model import Anima
-        with init_empty_weights():
-            dit = Anima(**DIT_CONFIG)
         sd = {_strip(k): v.to(DTYPE) for k, v in load_file(path).items()}
+        n = block_count(sd)
+        want = self.description.n_blocks
+        if n != want:
+            # Anima Base is 28 blocks, Anima 2.9B 40: the other family's file would train misnamed blocks
+            other = {28: "Anima", 40: "Anima 2.9B"}.get(n)
+            raise RuntimeError(f"this DiT file has {n} blocks; {self.description.display_name} has {want}"
+                               + (f" - it is {other}: pick {other} on the Training tab" if other else ""))
+        with init_empty_weights():
+            dit = Anima(**{**DIT_CONFIG, "num_blocks": n})
         missing, unexpected = dit.load_state_dict(sd, strict=False, assign=True)
         missing = [k for k in missing if not any(b in k for b in ("seq", "dim_spatial_range", "dim_temporal_range",
                                                                   "inv_freq"))]
@@ -171,6 +184,39 @@ class AnimaDriver(FamilyDriver):
         mask = torch.zeros(x.shape[0], 1, x.shape[-2], x.shape[-1], device=x.device, dtype=DTYPE)
         return dit.forward_mini_train_dit(x.to(DTYPE), t.to(x.device, DTYPE)[:, None], ctx, padding_mask=mask)
 
+    @staticmethod
+    def _rows(x, p):
+        """(1, C, 1, H, W) -> (tokens, p * p, C): each patch's latent positions, in the DiT's own token order and
+        layout (model.unpatchify)."""
+        _, c, _, h, w = x.shape
+        return x[0, :, 0].view(c, h // p, p, w // p, p).permute(1, 3, 2, 4, 0).reshape(-1, p * p, c)
+
+    def _kept_loss(self, dit, xt, target, t, cond, mw, prior, frac, generator):
+        """training_loss with part of the background left out (Background kept, families/thinning.py): the kept
+        tokens' prediction against their own target, latent position by latent position, under their own mask weights
+        - the ordinary masked loss when every token is kept. None when nothing would be left out this step."""
+        import logging
+        from fizgig.families import thinning
+        p = dit.patch_spatial
+        keep = thinning.kept_tokens(self, logging.getLogger(__name__), mw, p, CONTEXT_LEN, generator, frac)
+        if keep is None:
+            return None
+        tgt = self._rows(target, p)[keep]                                                # (k, p * p, C)
+        w = self._rows(mw[:, :, None], p)[keep][..., 0].reshape(1, -1)                   # (1, k * p * p)
+        ctx = self._context(dit, cond, xt.device)
+        pad = torch.zeros(1, 1, xt.shape[-2], xt.shape[-1], device=xt.device, dtype=DTYPE)
+
+        def run():
+            rows = dit.forward_mini_train_dit(xt.to(DTYPE), t.to(xt.device, DTYPE)[:, None], ctx, padding_mask=pad,
+                                              token_keep=keep)
+            return rows.float().reshape(-1, p * p, tgt.shape[-1])
+        base = prior_base(prior, mw, run)
+        pred = run()
+        loss = weighted_loss((pred - tgt).pow(2).mean(dim=-1).reshape(1, -1), None, w)
+        if base is not None:
+            loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=-1).reshape(1, -1), w, None)
+        return loss, {"t": float(t.mean())}
+
     # ---- training -------------------------------------------------------------------------------
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
                       diff_weight=0.0, loss_mask=None, prior=None):
@@ -183,6 +229,12 @@ class AnimaDriver(FamilyDriver):
         noise = torch.randn(x0.shape, generator=generator).to(x0.device)
         tb = t.view(-1, 1, 1, 1, 1)
         xt = (1 - tb) * x0 + tb * noise
+        from fizgig.families import thinning
+        frac = thinning.wanted(self, loss_mask, refs, diff_ref, n)
+        if frac is not None and x0.shape[2] == 1:                  # Background kept: part of the background left out
+            out = self._kept_loss(dit, xt, noise - x0, t, cond, loss_mask.float().to(x0.device), prior, frac, generator)
+            if out is not None:
+                return out
         base = prior_base(prior, loss_mask, lambda: self._velocity(dit, xt, t, cond))
         pred = self._velocity(dit, xt, t, cond).float()
         w = None
@@ -307,8 +359,46 @@ class AnimaDriver(FamilyDriver):
         arr = (pixels[0].float().permute(1, 2, 0).clamp(0, 1) * 255.0).round().byte().cpu().numpy()
         return Image.fromarray(arr)
 
+    # ---- training previews on Anima Turbo (train_preview_checkpoint) ---------------------------------------------
+    _PREVIEW_ROOM_GB = 3.0                # a 1024 px render + the VAE decode beside the preview model
+
+    _TURBO_INT8_GB = 2.1                  # Anima Turbo (4.2 GB in bf16) loaded as INT8
+
+    def park_for_preview(self, dit, device):
+        """Anima has no block swap: the training model stays on the card when Turbo fits beside it at least as INT8
+        (token None), else it waits in system memory for the round ("cpu")."""
+        from fizgig.families import quant
+        if not (torch.cuda.is_available() and torch.device(device).type == "cuda"):
+            return None
+        torch.cuda.empty_cache()
+        if quant.free_vram_gb() >= self._TURBO_INT8_GB + self._PREVIEW_ROOM_GB:
+            return None
+        quant.move(dit, "cpu")
+        torch.cuda.empty_cache()
+        return "cpu"
+
+    def load_preview_checkpoint(self, path, device, int8=False):
+        """Anima Turbo for this preview round: bf16 when it fits beside the training model with room for the render,
+        else INT8 (half the size). Never trained; forward only."""
+        import logging
+        import os
+        from fizgig.families import quant
+        cuda = torch.cuda.is_available() and torch.device(device).type == "cuda"
+        free = quant.free_vram_gb() if cuda else float("inf")
+        size = os.path.getsize(path) / 1024 ** 3
+        precision = "int8" if int8 or free < size + self._PREVIEW_ROOM_GB else "bf16"
+        m, _ = quant.load_base(self, path, device, precision, 0, supports_backward=False)
+        logging.getLogger(__name__).info(f"[sample] Anima Turbo: {precision}"
+                                         + (f" ({free:.1f} GB free)" if cuda else ""))
+        return m.eval().requires_grad_(False), 0
+
+    def unpark_after_preview(self, dit, device, token):
+        if token == "cpu":
+            from fizgig.families import quant
+            quant.move(dit, device)
+
     def ft_spec(self, dit):
-        """Fine-tuning: the 28 blocks' attention and MLP Linears (the NF4 trunk's), in four windows of similar size per
+        """Fine-tuning: every block's attention and MLP Linears (the NF4 trunk's), in four windows of similar size per
         block (self-attention ~17M parameters, cross-attention ~13M, each MLP matrix ~17M). The LLM adapter is never
         trained (the model card: it degrades easily), nor are the modulation layers. The file names every DiT weight
         under "net."; checkpoints keep that layout, so ComfyUI loads them as it loads the base."""
@@ -322,7 +412,7 @@ class AnimaDriver(FamilyDriver):
                       overhead_gb=2.5, calib_mp=1.0, act_gb_per_mp=2.0)
 
     def compile_blocks(self, dit, boundary="inside", blocks_to_swap=0):
-        """torch.compile the 28 blocks in place, after the LoRA has wrapped its Linears. Each block does its own
+        """torch.compile the blocks in place, after the LoRA has wrapped its Linears. Each block does its own
         gradient checkpoint, so the checkpoint compiles inside the graph. A real 1 MP run on a 5090 went 0.71 ->
         0.31 s/step with fused AdamW (peak 5.7 -> 6.1 GB)."""
         import logging

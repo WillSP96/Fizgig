@@ -39,7 +39,7 @@ def test_legacy_round_trip_and_method_switch(family, method, tmp_path):
         "LEARNING_RATE": "5e-5",
         "LORA_NAME": "legacy",
     }
-    clean = form.apply_preset(desc, form.DEFAULTS, old)
+    clean = form.apply_preset(desc, {**form.DEFAULTS, "LORA_NAME": "current"}, old)
     stale = {
         **clean,
         "NETWORK_TYPE": gui.LABEL,
@@ -52,7 +52,9 @@ def test_legacy_round_trip_and_method_switch(family, method, tmp_path):
     }
     switched = form.apply_preset(desc, stale, old)
     saved = form.to_preset(desc, switched)
-    assert all(saved[k] == v for k, v in old.items())
+    assert switched["LORA_NAME"] == "current"
+    assert "LORA_NAME" not in saved
+    assert all(saved[k] == v for k, v in old.items() if k != "LORA_NAME")
     assert not any(k.startswith(("OFTV2_", "REFERENCE_")) for k in saved)
     assert set(reference_config.DEFAULTS) <= set(form.state(desc, switched)["hidden"])
     base = settings(desc, clean, tmp_path)
@@ -67,7 +69,12 @@ def test_legacy_round_trip_and_method_switch(family, method, tmp_path):
 
 @pytest.mark.parametrize(
     "oft,free,expected",
-    [(False, 24, (False, False)), (False, 10, (True, False)), (True, 24, (False, False)), (True, 10, (True, False))],
+    [
+        (False, 24, (False, False)),
+        (False, 10, (True, False)),
+        (True, 24, (False, False)),
+        (True, 10, (True, False)),
+    ],
 )
 def test_cache_uses_original_text_policy(tmp_path, monkeypatch, oft, free, expected):
     from transformers import AutoTokenizer
@@ -160,3 +167,30 @@ def test_disable_remove_and_reattach_preserves_base():
     assert torch.equal(model.proj(x), x)
     assert model.proj.base.weight is original
     assert torch.equal(original, torch.eye(16))
+
+
+@pytest.mark.parametrize("method", ["LoRA (standard)", "LoKR (Kronecker)", gui.LABEL])
+def test_moss_adaptive_preset_and_background_reduction(tmp_path, method):
+    desc = get("moss_image")
+    values = form.apply_preset(desc, form.DEFAULTS, desc.presets[0][1])
+    values.update(
+        NETWORK_TYPE=method,
+        MASKED_TRAINING=True,
+        BACKGROUND_KEPT="To a quarter (fastest)",
+    )
+    state = form.state(desc, values)
+    run = settings(desc, values, tmp_path)
+    command = launch.train_command(desc, run, launch.LaunchPlan())
+    assert "--masked_training" in command
+    if method == gui.LABEL:
+        assert "BACKGROUND_KEPT" in state["hidden"]
+        assert "--background_kept" not in command
+        assert not run["ADAPTIVE_LR"]
+        assert run["LEARNING_RATE"] == 5e-5
+        assert "prodigyplus" in state["disabled_choices"]["OPTIMIZER_TYPE"]
+    else:
+        assert "BACKGROUND_KEPT" not in state["hidden"]
+        assert command[command.index("--background_kept") + 1] == "0.25"
+        assert run["ADAPTIVE_LR"]
+        assert command[command.index("--adaptive_lr_min") + 1] == "1e-4"
+        assert command[command.index("--adaptive_lr_max") + 1] == "2e-4"

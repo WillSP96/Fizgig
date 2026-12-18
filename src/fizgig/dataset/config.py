@@ -92,6 +92,8 @@ class ImageDatasetParams(BaseDatasetParams):
     mask_directory: Optional[str] = None
     # The pictures' training-key prefix (ImageDataset.item_prefix): a sub-folder's path, or another folder's tag
     item_prefix: str = ""
+    # a regularisation set's one caption for its pictures without a caption file (#420: "a woman" for them all)
+    default_caption: Optional[str] = None
 
 
 @dataclass
@@ -160,6 +162,7 @@ class ConfigSanitizer:
         "photos_only": bool,
         "mask_directory": str,
         "item_prefix": str,
+        "default_caption": str,
     }
 
     # Options that come from argparse only (not from user config)
@@ -374,7 +377,11 @@ def load_user_config(file: str) -> dict:
             raise
     elif path.suffix.lower() == ".toml":
         try:
-            config = toml.load(path)
+            # a dataset file written by hand: decoded as a caption file is (UTF-8 with or without a byte-order
+            # mark, UTF-16, the ANSI code page - what Notepad and PowerShell write), then parsed
+            from fizgig.dataset.caption_file import decode_caption
+            with open(path, "rb") as f:
+                config = toml.loads(decode_caption(f.read(), str(path)))
         except Exception:
             logger.error(f"Failed to parse TOML config: {path}")
             raise
