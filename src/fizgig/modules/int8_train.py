@@ -31,7 +31,6 @@ import torch.nn.functional as F
 logger = logging.getLogger(__name__)
 
 _WARNED_FALLBACK = False
-_FALLBACK_COUNT = 0
 
 
 def _quant_per_token(t: torch.Tensor):
@@ -82,8 +81,7 @@ class _Int8FrozenLinear(torch.autograd.Function):
             # and died. is_compiling() is a trace-time constant, so the compiled graph simply
             # omits this block (the warning still fires on the first EAGER fallback).
             if not torch.compiler.is_compiling():
-                global _WARNED_FALLBACK, _FALLBACK_COUNT
-                _FALLBACK_COUNT += 1
+                global _WARNED_FALLBACK
                 if not _WARNED_FALLBACK:
                     _WARNED_FALLBACK = True
                     logger.info("[int8] some matmuls fall back to fp32 (torch._int_mm needs M > 16, "
