@@ -12653,10 +12653,12 @@ function showAbout(a) {
     const say = el("span", {class: "field-hint"});
     $("aboutUpdate").replaceChildren(`This pod runs the same Fizgig as ${pv.by || "the computer that last used it"}, so ` +
       "the two work together, and keeps it at every start. ", el("button", {class: "btn btn-sm", text: "Use the newest Fizgig",
-      title: "Start this pod's Fizgig again on the newest version (the computer switches it back when it next opens it)",
+      title: "Start this pod's Fizgig again on the newest version (this can remove fork changes)",
       onclick: async () => {
         try {
-          await api("/api/pod/newest", {});
+          if (!window.confirm("Unofficial Fizgig fork. Reset this pod to its configured Git ref? This can discard local changes and fork features.")) return;
+          const result = await api("/api/pod/newest", {fork_confirmed: true});
+          if (result.error || result.busy) { say.textContent = result.error || result.busy; return; }
           say.textContent = " Starting again on the newest Fizgig: the page reloads when it's back.";
           for (let i = 0; i < 200; i++) {
             await new Promise((res) => setTimeout(res, 3000));

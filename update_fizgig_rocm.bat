@@ -5,5 +5,5 @@ REM Python reads the whole script before running it, so the git pull inside can 
 REM without breaking the running update (#157). The run line below is a single line: cmd parses it
 REM whole, so a rewritten .bat is never read mid-run.
 cd /d "%~dp0"
-if not exist "venv\Scripts\python.exe" (echo WARNING: venv not found - run install_fizgig_rocm.bat to set it up. & pause & exit /b 1)
-"venv\Scripts\python.exe" "update_fizgig.py" --rocm & pause & call exit /b %%errorlevel%%
+if not exist "venv\Scripts\python.exe" (echo Unofficial Fizgig: update cancelled - missing venv. Run install_fizgig_rocm.bat. & exit /b 1)
+"venv\Scripts\python.exe" "update_fizgig.py" --rocm & call exit /b %%errorlevel%%

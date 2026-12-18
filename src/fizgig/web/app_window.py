@@ -402,9 +402,10 @@ _MATCH_JS = r"""
       setTimeout(wait, 3000);
     }).catch(function () { setTimeout(wait, 3000); });     // its web UI is starting again
   };
+  if (!window.confirm('Unofficial Fizgig fork. Reset this pod to this computer\'s build? This can discard local changes and replace dependencies.')) return give('Switch cancelled.');
   fetch('/api/pod/match', {method: 'POST', credentials: 'same-origin',
     headers: {'Content-Type': 'application/json', 'X-Fizgig-Token': tok()},
-    body: JSON.stringify({commit: mine, by: by})}).then(function (r) { return r.json(); }).then(function (d) {
+    body: JSON.stringify({commit: mine, by: by, fork_confirmed: true})}).then(function (r) { return r.json(); }).then(function (d) {
     if (d.same) return;
     if (d.switching) { show(); setTimeout(wait, 4000); return; }
     give(d.busy || d.error || '');

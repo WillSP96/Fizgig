@@ -1,3 +1,7 @@
+> [!IMPORTANT]
+> **Unofficial WillSP96 image.** Use a dedicated volume. Set `FIZGIG_REPO=https://github.com/WillSP96/Fizgig.git` and `FIZGIG_REF=codex/caption-filenames` before starting your pod. These are the defaults on a fresh volume. Existing checkouts from a different image or branch require both settings because each restart resets the checkout. Other repository URLs are blocked.
+> The templates, release tags and master branch examples below describe upstream Fizgig. For this fork, use the fork image and branch. Open the pod in the desktop app to confirm any build switch.
+
 # Running Fizgig on a rented GPU
 
 <a href="https://console.runpod.io/deploy?type=GPU&gpu=RTX+5090&count=1&template=bdrdew7hxw&ref=vkb387ep"><img src="https://img.shields.io/badge/New%20to%20RunPod%3F-Sign%20up%20with%20Google%20to%20support%20Fizgig-4285F4?style=flat&logo=google&logoColor=white" alt="New to RunPod? Sign up with Google to support Fizgig"></a>

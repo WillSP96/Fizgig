@@ -11,6 +11,7 @@ RUN curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/downloa
     && cloudflared --version
 
 ENV FIZGIG_HOST=vast
+COPY docker/fork_source.sh /usr/local/bin/fork_source.sh
 COPY docker/entrypoint_vast.sh /usr/local/bin/entrypoint_vast.sh
 RUN chmod +x /usr/local/bin/entrypoint_vast.sh
 ENTRYPOINT ["/usr/local/bin/entrypoint_vast.sh"]
