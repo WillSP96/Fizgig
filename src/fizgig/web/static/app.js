@@ -1177,13 +1177,30 @@ function renderPrefs() {
     if (!S.prefsOpen) S.prefsOpen = new Set();
     const body = el("div", {class: "card-content" + (S.prefsOpen.has(f.key) ? "" : " collapsed")});
     if (f.prefs_intro) body.append(el("div", {class: "card-desc prefs-intro", text: f.prefs_intro}));
+    const paths = [];
+    let request = 0;
+    async function checkPaths() {
+      const current = ++request;
+      try {
+        const {missing} = await api("/api/prefs/model-paths", {family: f.key});
+        if (current !== request) return;
+        for (const {key, input, warning} of paths) {
+          warning.hidden = !missing[key] || missing[key] !== input.value.trim();
+        }
+      } catch {}   // A failed status check should never interfere with saving a preference.
+    }
     const files = new Map(f.model_files.map((m) => [m.pref_key, m]));
     for (const key of f.model_keys) {
       const m = files.get(key) || {label: key, note: "", hint: ""};
       const input = el("input", {type: "text", class: "w-path", value: S.prefs[key] || ""});
+      const warning = el("div", {class: "field-hint warn", role: "status", hidden: true, text: "Path not found."});
+      paths.push({key, input, warning});
+      input.addEventListener("input", () => { warning.hidden = true; });
       input.addEventListener("change", async () => {
+        warning.hidden = true;
         S.prefs[key] = input.value.trim();
         await api("/api/prefs", {changes: {[key]: S.prefs[key]}});
+        checkPaths();
         checkModels();
         refreshStateSoon();              // a preview file set or cleared: Samples follows it
         captionModelsChanged();          // the Krea 2 text encoder: Captions' Qwen3-VL
@@ -1203,9 +1220,10 @@ function renderPrefs() {
       const hint = m.hint || m.note;
       const dl = [m.repo && m.path ? (m.download_note || `~${m.size_gb || "?"} GB - ${m.repo} → ${m.path.split("/").pop()}`) : "",
         m.alt_repo && m.alt_path ? m.alt_note : ""].filter(Boolean).join(" · ");
-      body.append(el("div", {class: "pref-file"}, row, hint ? el("div", {class: "field-hint", text: hint}) : null,
+      body.append(el("div", {class: "pref-file"}, row, warning, hint ? el("div", {class: "field-hint", text: hint}) : null,
         dl ? el("div", {class: "field-hint", text: dl}) : null));
     }
+    if (S.prefsOpen.has(f.key)) checkPaths();
     if (f.prefs_note) body.append(el("div", {class: "field-hint prefs-note", text: f.prefs_note}));
     const fetchBox = fetchRow(f);
     if (fetchBox) body.append(fetchBox);
@@ -1213,6 +1231,7 @@ function renderPrefs() {
       el("div", {class: "card-title collapsible-header", onclick: () => {
         body.classList.toggle("collapsed");
         S.prefsOpen[body.classList.contains("collapsed") ? "delete" : "add"](f.key);
+        if (S.prefsOpen.has(f.key)) checkPaths();
       }},
         el("span", {text: f.prefs_title || ("Model Paths (" + f.display_name + ")")})), body));
   }
