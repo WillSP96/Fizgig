@@ -823,7 +823,9 @@ def problems(desc, inputs):
                     raise ValueError
             except (TypeError, ValueError):
                 errors.append("Slider anchor strength must be a number above 0")
-    need = [f for f in desc.model_files if f.required]
+    from fizgig.oftv2 import gui as oft_gui
+    same_base = desc.key == "moss_image" and oft_gui.selected(desc, inputs)
+    need = [f for f in desc.model_files if f.required and not (same_base and f.role == "preview_dit")]
     if desc.training_adapter and inputs.get("FAMILY_TRAINING_ADAPTER", True):
         need += [f for f in desc.model_files if f.pref_key == desc.training_adapter]
     for f in need:
@@ -2124,7 +2126,9 @@ def start_problems(desc, inputs):
             out.append("OFTv2 requires MOSS-Image with Standard training kind.")
         try:
             oft_gui.block_size(v)
-            reference_config.banks(v)
+            manifest = reference_config.banks(v)
+            if manifest:
+                reference_config.validate_isolation(manifest, mask_folders(desc, v))
             if v.get("OFTV2_TARGETS", "full") not in ("full", "attention"):
                 out.append("Choose full or attention-only OFTv2 targets.")
             if dop_on(desc, v):
@@ -2176,7 +2180,7 @@ def start_problems(desc, inputs):
                                         ("Samples: Seed", "seed", int, None)):
             if str(sm.get(key) or "").strip():                  # empty = the model's own
                 out += checks.number(label, sm[key], cast, least)
-        sp = desc.preview_speed()
+        sp = None if oft_gui.selected(desc, v) else desc.preview_speed()
         spf = _s((v.get("models") or {}).get(sp.pref_key, "")) if sp is not None and sp.pref_key else ""
         if spf and not os.path.isfile(spf):                     # set in Preferences, then moved (#421)
             out.append(f"Samples: the {sp.name} set in Preferences isn't there - {spf}. Set it again in Preferences, "

@@ -31,6 +31,20 @@ def inventory():
             'allocator':os.environ.get('PYTORCH_ALLOC_CONF',os.environ.get('PYTORCH_CUDA_ALLOC_CONF',''))}
 
 
+def _unsupported_int8(exc):
+    """Only a kernel capability failure permits Auto to select another precision."""
+    import torch
+
+    message = str(exc).lower()
+    fatal = ("out of memory", "illegal memory", "device-side assert", "internal assert",
+             "driver", "allocator", "launch failure")
+    if isinstance(exc, torch.OutOfMemoryError) or any(reason in message for reason in fatal):
+        return False
+    unsupported = ("not implemented", "not supported", "unsupported", "no kernel image",
+                   "could not run 'aten::_int_mm", "cublas_status_not_supported")
+    return isinstance(exc, NotImplementedError) or any(reason in message for reason in unsupported)
+
+
 def probe_int8():
     """Probe actual operation on the current device, not architecture marketing names.
     No fallback on allocator/driver failures; unsupported kernel returns False.
@@ -43,20 +57,17 @@ def probe_int8():
             for m,k,n in ((64,3072,3072),(64,3072,16384),(64,8192,3072)):
                 a=torch.ones((m,k),dtype=torch.int8,device='cuda')
                 w=torch.ones((n,k),dtype=torch.int8,device='cuda')
-                y=torch._int_mm(a,w.t())
+                try:
+                    y = torch._int_mm(a, w.t())
+                except RuntimeError as exc:
+                    if _unsupported_int8(exc):
+                        return False, str(exc)[:500]
+                    raise
                 if y.dtype!=torch.int32 or y.shape!=(m,n) or not bool((y==k).all()):
                     return False,'incorrect INT8 probe result'
                 del a,w,y
             torch.cuda.synchronize()
         return True,'representative INT8 shapes passed'
-    except (RuntimeError,NotImplementedError) as exc:
-        msg=str(exc).lower()
-        if isinstance(exc,torch.OutOfMemoryError) or any(s in msg for s in ('out of memory','illegal memory','device-side assert','internal assert','driver shutting down','launch failure')):
-            raise
-        # Only clearly unsupported operations are a precision-selection result.
-        if isinstance(exc,NotImplementedError) or any(s in msg for s in ('not implemented','not supported','unsupported','no kernel image','could not run','cublas_status_not_supported','requires','must be')):
-            return False,str(exc)[:500]
-        raise
     finally:
         torch.cuda.empty_cache()
 

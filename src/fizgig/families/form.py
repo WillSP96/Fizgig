@@ -1306,9 +1306,14 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     disabled_choices = {}                         # {key: {choice: why}}: single choices greyed in a row of pills
     poll = False                                  # something is under way (a download): the page asks again soon
     ck_turbo = False                              # previews on a preview checkpoint that takes the Turbo LoRA
+    if oft:
+        # The browser follows preview defaults from these flags even for saved presets.
+        speed_file = checkpoint_file = False
     hidden |= ({"TURBO_MISSING"} if speed_file else
                {"FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_STEPS", "FAMILY_TURBO_PACE", "FAMILY_TURBO_ON"})
-    if not speed_file and speed_missing and desc.preview_speed() is not None:
+    if oft:
+        hidden.add("TURBO_MISSING")
+    elif not speed_file and speed_missing and desc.preview_speed() is not None:
         # set in Preferences but moved or deleted (#421): say so, not "Set it in Preferences"
         notes["TURBO_MISSING"] = (f"The {desc.preview_speed().name} set in Preferences isn't there: {speed_missing}. "
                                   "Previews use the plain model until you set it again in Preferences.")
@@ -1737,7 +1742,11 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         # New network starts with explicit opt-in preview checkbox? Preserve user's choice; note bounds.
         notes["NETWORK_TYPE"] = ("Experimental OFTv2: MOSS Base, batch 1, full checkpointing, "
                                  "same-base experimental previews, no adaptive LR. Unsupported settings are switched off.")
-        notes["FAMILY_PRECISION"] = "OFTv2 Auto uses INT8; BF16 runtime is experimental. NF4 is unsupported. Prefer BF16 source weights."
+        notes["FAMILY_PRECISION"] = (
+            "OFTv2 Auto chooses INT8 or BF16 based on available memory and hardware support. "
+            "It prefers BF16 when the full model fits with headroom. Start logs the selected precision "
+            "and block swap count. Full resume keeps the saved plan. Use original BF16 source weights."
+        )
         disabled_choices["FAMILY_PRECISION"] = {launch.PRECISION_LABELS["nf4"]: "OFTv2 has no NF4 training path"}
         disabled_choices["OPTIMIZER_TYPE"] = {c: "OFTv2 optimizer not qualified" for c in _optimizers() if c not in oft_gui.OPTIMIZERS}
         disabled_choices["FAMILY_EMA"] = {EMA_SHORT: "OFTv2 supports numeric EMA only"}

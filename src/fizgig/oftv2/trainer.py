@@ -106,22 +106,78 @@ def optimizer_moments(entry):
     return {**entry, **nested}
 
 
+def _validate_groups(sd, optimizer):
+    """The OFTv2 writer packs unique parameters consecutively in contract order."""
+    if not isinstance(sd, dict) or not isinstance(sd.get("state"), dict) or not sd["state"]:
+        raise ValueError("Invalid OFTv2 optimizer state")
+    groups = sd.get("param_groups")
+    if not isinstance(groups, list) or len(groups) != len(optimizer.param_groups):
+        raise ValueError("OFTv2 optimizer group mismatch")
+
+    dynamic = {"params", "lr", "initial_lr"}
+    if optimizer.__class__.__name__ == "Prodigy":
+        dynamic.update(("d", "d_max", "d_numerator", "d_denom", "d_hat", "k"))
+    offset = 0
+    for saved, current in zip(groups, optimizer.param_groups, strict=True):
+        end = offset + len(current["params"])
+        ids = saved.get("params") if isinstance(saved, dict) else None
+        if (not isinstance(ids, list) or any(type(i) is not int for i in ids)
+                or ids != list(range(offset, end))):
+            raise ValueError("OFTv2 optimizer parameter order mismatch")
+        offset = end
+        # Older AdamW writers predate the explicit flag. PyTorch restores it as True.
+        if optimizer.__class__.__name__ == "AdamW" and current.get("decoupled_weight_decay") is True:
+            saved = {"decoupled_weight_decay": True, **saved}
+        if set(saved) - dynamic != set(current) - dynamic:
+            raise ValueError("OFTv2 optimizer hyperparameter keys changed")
+        for key in current.keys() - dynamic:
+            if type(saved[key]) is not type(current[key]) or saved[key] != current[key]:
+                raise ValueError(f"OFTv2 optimizer hyperparameter changed: {key}")
+        if "lr" in current:
+            rate = saved.get("lr")
+            if type(rate) not in (int, float) or not math.isfinite(rate) or rate < 0:
+                raise ValueError("Invalid OFTv2 saved LR")
+            # The scheduled rate can differ from a fresh optimizer's base rate.
+            if "initial_lr" in saved and saved["initial_lr"] != current.get("initial_lr", current["lr"]):
+                raise ValueError("OFTv2 optimizer initial LR changed")
+    states = sd["state"]
+    if any(type(i) is not int for i in states) or set(states) != set(range(offset)):
+        raise ValueError("OFTv2 optimizer parameter identity mismatch")
+
+
+def _validate_quantized_moments(entry, p):
+    for j in (1, 2):
+        qmap, scale = entry.get(f'qmap{j}'), entry.get(f'absmax{j}')
+        if (not torch.is_tensor(qmap) or qmap.shape != (256,) or not qmap.is_floating_point()
+                or not torch.is_tensor(scale) or scale.ndim != 1 or not 0 < scale.numel() <= p.numel()
+                or not scale.is_floating_point() or (scale < 0).any()):
+            raise ValueError('Invalid OFTv2 quantization map or scales')
+    if entry['absmax1'].shape != entry['absmax2'].shape:
+        raise ValueError('OFTv2 quantization scale shape mismatch')
+    if (entry["qmap2"] < 0).any():
+        raise ValueError("Negative OFTv2 second-moment quantization map")
+
+
+
 def validate_optimizer_state(sd, optimizer, expected_updates=None):
     if optimizer.__class__.__name__ in ('BatchedMuon', 'Adafactor', 'Prodigy'):
         return validate_extra_optimizer_state(sd, optimizer, expected_updates)
-    groups = sd.get('param_groups', [])
-    states = sd.get('state', {})
-    if not isinstance(states, dict) or len(groups) != len(optimizer.param_groups):
-        raise ValueError('OFTv2 optimizer group mismatch')
-    ids = []
+    _validate_groups(sd, optimizer)
     bnb = optimizer.__class__.__name__ == 'AdamW8bit'
     keys = ('state1', 'state2') if bnb else ('exp_avg', 'exp_avg_sq')
-    for group, current in zip(groups, optimizer.param_groups):
-        if len(group['params']) != len(current['params']):
-            raise ValueError('OFTv2 optimizer parameter count mismatch')
-        ids.extend(group['params'])
-        for i, p in zip(group['params'], current['params']):
-            entry = optimizer_moments(states.get(i))
+    for group, current in zip(sd["param_groups"], optimizer.param_groups, strict=True):
+        for i, p in zip(group['params'], current['params'], strict=True):
+            entry = sd["state"][i]
+            if bnb:
+                entry = optimizer_moments(entry)
+            elif not isinstance(entry, dict):
+                raise ValueError("Invalid OFTv2 AdamW entry")
+            else:
+                required = {"step", *keys}
+                if current.get("amsgrad"):
+                    required.add("max_exp_avg_sq")
+                if set(entry) != required:
+                    raise ValueError("Invalid OFTv2 AdamW state keys")
             if not all(k in entry for k in keys):
                 raise ValueError('Missing OFTv2 optimizer moments')
             moments = [entry[k] for k in keys]
@@ -130,14 +186,14 @@ def validate_optimizer_state(sd, optimizer, expected_updates=None):
             if moments[0].dtype != moments[1].dtype or moments[0].dtype not in ((torch.float32, torch.uint8) if bnb else (torch.float32,)):
                 raise ValueError('OFTv2 optimizer moment dtype mismatch')
             if moments[0].dtype == torch.uint8:
-                for j in (1, 2):
-                    qmap, scale = entry.get(f'qmap{j}'), entry.get(f'absmax{j}')
-                    if (not torch.is_tensor(qmap) or qmap.shape != (256,) or not qmap.is_floating_point()
-                            or not torch.is_tensor(scale) or scale.ndim != 1 or not 0 < scale.numel() <= p.numel()
-                            or not scale.is_floating_point() or (scale < 0).any()):
-                        raise ValueError('Invalid OFTv2 quantization map or scales')
-                if entry['absmax1'].shape != entry['absmax2'].shape:
-                    raise ValueError('OFTv2 quantization scale shape mismatch')
+                _validate_quantized_moments(entry, p)
+            elif (moments[1] < 0).any():
+                raise ValueError("Negative OFTv2 second moment")
+            if not bnb and current.get("amsgrad"):
+                maximum = entry["max_exp_avg_sq"]
+                if (not torch.is_tensor(maximum) or maximum.shape != p.shape
+                        or maximum.dtype != torch.float32 or (maximum < moments[1]).any()):
+                    raise ValueError("Invalid OFTv2 AMSGrad maximum")
             step = entry.get('step')
             if torch.is_tensor(step):
                 if step.numel() != 1:
@@ -149,8 +205,19 @@ def validate_optimizer_state(sd, optimizer, expected_updates=None):
             for t in entry.values():
                 if torch.is_tensor(t) and t.is_floating_point() and not torch.isfinite(t).all():
                     raise ValueError('Nonfinite OFTv2 optimizer state')
-    if len(set(ids)) != len(ids) or set(states) != set(ids):
-        raise ValueError('OFTv2 optimizer parameter identity mismatch')
+
+
+def prepare_gradients(params, pending, accum, max_grad_norm):
+    """Average all objectives over the actual window before clipping or stepping."""
+    if not 0 < pending <= accum:
+        raise ValueError("Invalid OFTv2 accumulation window")
+    if any(p.grad is None for p in params):
+        raise RuntimeError("Missing OFTv2 gradient")
+    if pending < accum:
+        for p in params:
+            p.grad.mul_(accum / pending)
+    # Disabling clipping must not disable the nonfinite check.
+    return torch.nn.utils.clip_grad_norm_(params, max_grad_norm or math.inf, error_if_nonfinite=True)
 
 
 def check_rotation_health(net):
@@ -201,25 +268,19 @@ def validate_optimizer_configuration(optimizer, requested):
 
 
 def validate_extra_optimizer_state(sd, optimizer, expected_updates):
-    """Validate exact state layout and counters; schedule may have changed the saved LR."""
+    """Validate packed Muon, Adafactor and Prodigy checkpoints."""
+    _validate_groups(sd, optimizer)
     kind = optimizer.__class__.__name__
-    states, groups = sd.get('state'), sd.get('param_groups')
-    if not isinstance(states, dict) or not isinstance(groups, list) or len(groups) != len(optimizer.param_groups):
-        raise ValueError('OFTv2 optimizer state/group mismatch')
-    ids = []
-    dynamic = {'lr', 'initial_lr', 'params'} | ({'d','d_max','d_numerator','d_denom','d_hat','k'} if kind == 'Prodigy' else set())
-    for saved,current in zip(groups,optimizer.param_groups):
-        if len(saved['params']) != len(current['params']):
-            raise ValueError('OFTv2 optimizer parameter count mismatch')
-        if any(k not in saved or saved[k] != v for k,v in current.items() if k not in dynamic):
-            raise ValueError('OFTv2 optimizer hyperparameters changed')
-        if not math.isfinite(saved['lr']) or saved['lr'] < 0:
-            raise ValueError('Invalid OFTv2 saved LR')
-        if kind == 'Prodigy':
-            if saved.get('k') != expected_updates or any(not math.isfinite(saved[k]) for k in ('d','d_max','d_numerator','d_denom','d_hat')) or saved['d'] <= 0 or saved['d_max'] < saved['d']:
-                raise ValueError('Invalid Prodigy rate/counter state')
+    states = sd["state"]
+    for saved, current in zip(sd["param_groups"], optimizer.param_groups, strict=True):
+        if kind == "Prodigy":
+            fields = ("d", "d_max", "d_numerator", "d_denom", "d_hat")
+            if (type(saved.get("k")) is not int or saved["k"] != expected_updates
+                    or any(type(saved.get(k)) not in (int, float) or not math.isfinite(saved[k]) for k in fields)
+                    or saved["d"] <= 0 or saved["d_max"] < saved["d"]):
+                raise ValueError("Invalid Prodigy rate/counter state")
         for ident,p in zip(saved['params'],current['params']):
-            ids.append(ident); e=states.get(ident)
+            e = states[ident]
             if not isinstance(e,dict) or p.ndim != 2 or p.dtype != torch.float32:
                 raise ValueError('Invalid OFTv2 packed optimizer state')
             if kind == 'BatchedMuon':
@@ -237,5 +298,3 @@ def validate_extra_optimizer_state(sd, optimizer, expected_updates):
                     raise ValueError('Invalid OFTv2 optimizer tensor: '+k)
                 if (k.startswith('exp_avg_sq') or k=='RMS') and (t<0).any():
                     raise ValueError('Negative second moment or RMS')
-    if len(set(ids)) != len(ids) or set(states) != set(ids):
-        raise ValueError('OFTv2 optimizer parameter identity mismatch')

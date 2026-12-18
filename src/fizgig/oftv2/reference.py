@@ -73,7 +73,7 @@ def drain(dit):
 
 
 class References:
-    def __init__(self, banks, seed, identity):
+    def __init__(self, banks, seed, identity, *, runtime=None):
         if (
             not banks
             or len(banks) > 2
@@ -121,7 +121,10 @@ class References:
                 bank["count"],
             )
         self.contract = digest([1, banks, seed, identity, hashes])
-        self.identity = digest([1, identity, hashes, [b["cache"] for b in banks]])
+        # Runtime differences require fresh targets but do not change the dataset contract.
+        self.identity = digest(
+            [2, identity, runtime, hashes, [b["cache"] for b in banks]]
+        )
 
     def backward(self, step, driver, dit, teacher, device, accum):
         for bank in self.banks:

@@ -1975,7 +1975,11 @@ def _continue_run(run_id, more="", queue_ok=True, values=None, raw_wait=False):
         return {"error": "Nothing to continue from: this run's saved state isn't there any more."}
     values = {k: v for k, v in (values or rec.get("values") or {}).items() if not str(k).startswith("__")}
     from fizgig.oftv2 import gui as oft_gui
-    if oft_gui.selected(get_family(rec.get("family")), values):
+    desc = get_family(rec.get("family"))
+    original_oft = oft_gui.selected(desc, rec.get("values") or {})
+    if original_oft != oft_gui.selected(desc, values):
+        return {"error": "Continue cannot switch to or from OFTv2. Start a new run to change network type."}
+    if original_oft:
         if str(more or "").strip() and str(more).strip() != str(pt["of"]):
             return {"error": "OFTv2 cannot extend a full-state schedule. Start a new run using Initialize OFTv2 weights."}
         if pt["done"] >= pt["of"]:

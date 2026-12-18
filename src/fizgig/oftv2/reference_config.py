@@ -85,6 +85,20 @@ def sources(folder, extension):
     return rows
 
 
+def validate_isolation(manifest, training_folders):
+    """Compare actual dataset roots, including expanded subfolders and aliases."""
+    training = {Path(folder).resolve() for folder in training_folders if folder}
+    for bank in manifest:
+        if not bank.get("folder"):
+            raise ValueError("Reference manifest needs a source folder for each bank.")
+        folder = Path(bank["folder"]).resolve()
+        if folder in training:
+            raise ValueError(
+                f"The {bank['group']} reference folder is also a training dataset: {folder}. "
+                "Move the references outside the training set or disable training on subfolders."
+            )
+
+
 def banks(values):
     if not values.get("REFERENCE_ON"):
         return []

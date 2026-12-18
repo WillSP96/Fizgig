@@ -180,6 +180,8 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
         validate_resume(meta, oft_contract, optimizer, ema, state_dir, arch)
         sd = torch.load(os.path.join(state_dir, "optimizer.pt"), map_location="cpu", weights_only=True)
         validate_optimizer_state(sd, optimizer, expected_updates=meta["oftv2_scheduler"]["last_epoch"])
+        if [g["lr"] for g in sd["param_groups"]] != meta["oftv2_scheduler"].get("_last_lr"):
+            raise ValueError("OFTv2 optimizer and scheduler rates disagree")
         net.load_trainable(os.path.join(state_dir, "lora.safetensors"))
         optimizer.load_state_dict(sd)
         rng = torch.load(os.path.join(state_dir, "rng.pt"), map_location="cpu", weights_only=True)
@@ -723,10 +725,73 @@ def _dop_captions(group):
     return out
 
 
-def _dop_path(te_path):
+def _dop_path(te_path, text_key=""):
     """Where an item's trigger-free text encoding is kept: beside its own text cache."""
     root, ext = os.path.splitext(te_path)
-    return root + "_dop" + (ext or ".safetensors")
+    suffix = f"_dop_{text_key}" if text_key else "_dop"
+    return root + suffix + (ext or ".safetensors")
+
+
+def _uncond_path(directory, arch, text_key=""):
+    # Keep keyed auxiliary files outside the dataset's *_te.safetensors glob.
+    suffix = f"_{text_key}" if text_key else ""
+    return os.path.join(directory, f"uncond_{arch}_te{suffix}.safetensors")
+
+
+def _write_oft_captions(driver, group, settings, dop_cond, pairs, te, todo, *, text_key=""):
+    """Stage each edit and its DOP counterpart before publishing the new epoch's cache."""
+    import tempfile
+    from contextlib import ExitStack
+    from pathlib import Path
+
+    from fizgig.families import cache
+    from fizgig.oftv2.trainer import dataset_identity, file_identity
+
+    updated = dop_cond.copy()
+    jobs = []
+    for key, item, caption, _ in todo:
+        path = str(item.text_encoder_output_cache_path)
+        jobs.append((path, caption, key))
+        if pairs is not None:
+            text = _dop_caption(caption, pairs)
+            if text is None:
+                updated.pop(path, None)
+            else:
+                updated[path] = _dop_path(path, text_key)
+                jobs.append((updated[path], text, key))
+
+    with ExitStack() as staging:
+        staged = []
+        for i in range(0, len(jobs), 4):
+            chunk = jobs[i:i + 4]
+            encoded = driver.encode_text(te, [text for _, text, _ in chunk])
+            for (path, text, key), cond in zip(chunk, encoded, strict=True):
+                target = Path(path)
+                folder = Path(staging.enter_context(tempfile.TemporaryDirectory(dir=target.parent)))
+                cache.save_cond_file(driver.description, str(folder / "new"), text, cond, key)
+                staged.append((target, folder))
+
+        # Restore the previous files (including mtimes used for resume) on a failed publish.
+        with ExitStack() as rollback:
+            for target, folder in staged:
+                backup = folder / "old"
+                if target.exists():
+                    shutil.copy2(target, backup)
+                    rollback.callback(os.replace, backup, target)
+                else:
+                    rollback.callback(target.unlink, missing_ok=True)
+                os.replace(folder / "new", target)
+            identity = dataset_identity(group)
+            if pairs is not None:
+                hashes = [file_identity(path, content=True) for path in sorted(updated.values())]
+                settings["dop"][-1] = hashes
+            settings["dataset_cache"] = identity
+            rollback.pop_all()
+
+    dop_cond.clear()
+    dop_cond.update(updated)
+    for _, item, caption, _ in todo:
+        item.caption = caption
 
 
 def _load_dop_cond(path):
@@ -735,21 +800,27 @@ def _load_dop_cond(path):
     return {k[len("cond__"):]: v[None] for k, v in compact_text.load(path).items() if k.startswith("cond__")}
 
 
+def _backward_objectives(loss, driver, dit, net, latents, *, step, accum, swapped,
+                         dop_cond, dop_gen, dop_weight, min_t, max_t, references):
+    """Finish each backward before switching adapter strength for the next teacher."""
+    (loss / accum if accum > 1 else loss).backward()
+    dop_loss = None
+    if dop_cond is not None:
+        dop_loss = _dop_step(driver, dit, net, latents, dop_cond, dop_gen, weight=dop_weight,
+                             min_t=min_t, max_t=max_t, accum=accum, swapped=swapped)
+    if references is not None:
+        teacher = _MaskPrior(driver, dit, net, 1, swapped)
+        references.backward(step, driver, dit, teacher, latents.device, accum)
+    return dop_loss
+
+
 def _dop_step(driver, dit, net, latents, cond, gen, *, weight, min_t, max_t, accum, swapped=False):
     """Differential Output Preservation (AI-Toolkit's DOP, by Ostris): the same picture, freshly noised, with the
     trigger swapped for the class word. The target is the model's own prediction there with the adapter at 0, so
     without the trigger the LoRA learns to change nothing. Backpropagated here; returns the detached loss."""
     state = driver.noise_latents(latents, gen, min_t=min_t, max_t=max_t)
-    try:
-        net.set_trainable_multiplier(0.0)
-        if swapped:     # a forward with no backward: block swap must stream it as inference, as previews do, or a
-            driver.block_swap_mode(dit, inference=True)     # block is left on the CPU for the next pass
-        with torch.no_grad():
-            target = driver.predict(dit, state, cond).float()
-    finally:
-        net.set_trainable_multiplier(1.0)
-        if swapped:
-            driver.block_swap_mode(dit, inference=False)
+    teacher = _MaskPrior(driver, dit, net, 1, swapped)
+    target = teacher.base(lambda: driver.predict(dit, state, cond))
     loss = F.mse_loss(driver.predict(dit, state, cond).float(), target)
     (loss * weight / accum).backward()
     return loss.item()
@@ -1459,6 +1530,12 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         user_config = load_user_config(dataset_config)
         if oft:
             general = user_config.get("general", {})
+            if reference_config:
+                from fizgig.oftv2.reference_config import validate_isolation
+                with open(reference_config, encoding="utf-8") as source:
+                    banks = json.load(source)
+                validate_isolation(banks, (ds.get("image_directory", general.get("image_directory"))
+                                           for ds in user_config.get("datasets", [])))
             for ds in user_config.get("datasets", []):
                 if int(ds.get("batch_size", general.get("batch_size", 1))) != 1 or ds.get("is_reg") or ds.get("control_directory") or ds.get("multi_caption", general.get("multi_caption")):
                     raise ValueError("OFTv2 gate supports batch 1, ordinary still-image datasets only")
@@ -1886,6 +1963,10 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     dop_cond = {}
     if oft and dop_weight == 0:
         dop = False
+    text_key = ""
+    if oft and te_path and (dop or float(caption_dropout or 0) > 0):
+        from fizgig.oftv2.cache import auxiliary_text_key
+        text_key = auxiliary_text_key(te_path)
     if dop:
         trig = str(dop_trigger or trigger_word or metadata_trigger_phrase or "").strip()
         pairs = _dop_pairs(trig, dop_class) if trig else []
@@ -1898,7 +1979,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             caps = _dop_captions(group)
             todo = {k: c2 for k, (c, _p) in caps.items() if (c2 := _dop_caption(c, pairs)) is not None}
             from fizgig.families import cache as _cache
-            new = [k for k in sorted(todo) if not _cache.cond_file_matches(_dop_path(caps[k][1]), todo[k])]
+            new = [k for k in sorted(todo) if not _cache.cond_file_matches(_dop_path(caps[k][1], text_key), todo[k])]
             shown = ", ".join(f"'{t}' -> '{c}'" if c else f"'{t}' dropped" for t, c in pairs)
             if not todo:
                 logger.warning(f"[dop] off: no caption contains {'any of ' if len(pairs) > 1 else ''}{shown}")
@@ -1910,12 +1991,12 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                         for i in tqdm(range(0, len(new), 4), desc="[dop] trigger-free captions"):
                             chunk = new[i:i + 4]
                             for k, c in zip(chunk, driver.encode_text(te, [todo[k] for k in chunk])):
-                                _cache.save_cond_file(desc, _dop_path(caps[k][1]), todo[k], c, k)
+                                _cache.save_cond_file(desc, _dop_path(caps[k][1], text_key), todo[k], c, k)
                     finally:
                         driver.unload_text_encoder(te)
                         del te
                         release_memory()       # the encoder's cycle freed now, not at the next collection
-                dop_cond.update({k: _dop_path(caps[k][1]) for k in keys})
+                dop_cond.update({k: _dop_path(caps[k][1], text_key) for k in keys})
                 logger.info(f"[dop] trigger-free captions: {len(new)} encoded, {len(keys) - len(new)} already in "
                             "the cache")
                 logger.info(f"[dop] Differential Output Preservation on {len(dop_cond)} of {len(caps)} images "
@@ -1940,7 +2021,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             logger.warning(f"[caption dropout] off: {why or 'no text cache folder'}")
         else:
             from fizgig.families import cache as _cache
-            up = os.path.join(cache_dirs[0], f"uncond_{desc.arch_id}_te.safetensors")
+            up = _uncond_path(cache_dirs[0], desc.arch_id, text_key)
             if not _cache.cond_file_matches(up, ""):
                 te = driver.load_text_encoder(te_path, device)
                 try:
@@ -1951,7 +2032,9 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     release_memory()       # the encoder's cycle freed now, not at the next collection
             uncond = _load_dop_cond(up)
             logger.info(f"[caption dropout] {caption_dropout:g} of steps train with no caption")
-    if oft and dop and not dop_cond:
+    # A live edit can remove the final trigger. Only a matching saved contract
+    # may resume with an empty DOP set. Fresh runs still require a match.
+    if oft and dop and not dop_cond and not resume_state_dir:
         raise ValueError("OFTv2 DOP requires trigger-free conditioning. Check the trigger and captions.")
     dop_every = max(1, int(dop_every or 1))
     if dop_cond:
@@ -2273,11 +2356,11 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                                [file_identity(path, content=True) for path in sorted(dop_cond.values())]]
         references = None
         if reference_config:
+            from fizgig.oftv2.cache import teacher_runtime
             from fizgig.oftv2.reference import References
-            with open(reference_config, encoding="utf-8") as source:
-                banks = json.load(source)
             references = References(banks, seed, [file_identity(dit_path, content=True), precision,
-                                                  oftv2_activation, oftv2_attention, torch.__version__])
+                                                  oftv2_activation, oftv2_attention, torch.__version__],
+                                    runtime=teacher_runtime(hw, oftv2_deterministic))
             settings["references"] = references.contract
     if owns_its_rate(optimizer):        # Automagic v3 sets its own rate: the watcher and schedulers stand down
         if adaptive_lr:
@@ -3161,16 +3244,11 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             lr_acc.clear()
             return
         if oft:
-            # A nonfinite gradient is fatal even when clipping is disabled.
-            if any(p.grad is None for p in params):
-                raise RuntimeError("Missing OFTv2 gradient")
-            if 0 < pending < accum:
-                for p in params:
-                    p.grad.mul_(accum / pending)
-            if not max_grad_norm:
-                torch.nn.utils.clip_grad_norm_(params, float("inf"), error_if_nonfinite=True)
+            from fizgig.oftv2.trainer import prepare_gradients
+            pre = prepare_gradients(params, pending, accum, max_grad_norm)
+        elif max_grad_norm:
+            pre = torch.nn.utils.clip_grad_norm_(params, max_grad_norm)
         if max_grad_norm:
-            pre = torch.nn.utils.clip_grad_norm_(params, max_grad_norm, error_if_nonfinite=oft)
             _later(_gn_done, gn=pre, clip=bool(adaptive is not None and adaptive.clip_signal))   # read next step
         m = sum(lr_acc) / len(lr_acc) if lr_acc else 1.0
         lr_acc.clear()
@@ -3406,6 +3484,12 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             else:
                 logger.info("[maps] training maps: no picture could be read from the cache - off for this run")
                 maps = None
+    caption_writer = None
+    if oft:
+        from functools import partial
+        caption_writer = partial(_write_oft_captions, driver, group, oft_contract["settings"],
+                                 dop_cond, pairs if dop else None, text_key=text_key)
+
     for epoch in (_worker_epochs() if share_worker else range(start_epoch, max_train_epochs)):
         while face_phase.get("said"):        # the boost's switches during the last epoch, each on a line of its own
             logger.info(face_phase["said"].pop(0))
@@ -3626,16 +3710,16 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     _dc = None
                 if ftr is not None and ftr.fused is not None:
                     ftr.fused.scale = lr_acc[-1] if lr_acc else 1.0   # each weight steps in this backward's hooks
-                (_scaled / accum if accum > 1 else _scaled).backward()
-                if _dc is not None and ftr is None:
-                    dop_gen = torch.Generator().manual_seed(900001 + global_step // dop_every) if oft else gen
-                    dop_sum[0] += _dop_step(driver, dit, net, latents, _dc, dop_gen, weight=dop_weight,
-                                            min_t=min_timestep, max_t=max_timestep, accum=accum,
-                                            swapped=bool(swapped))
+                dop_gen = gen
+                if oft and _dc is not None:
+                    dop_gen = torch.Generator().manual_seed(900001 + global_step // dop_every)
+                dop_loss = _backward_objectives(
+                    _scaled, driver, dit, net, latents, step=global_step, accum=accum, swapped=bool(swapped),
+                    dop_cond=_dc if ftr is None else None, dop_gen=dop_gen, dop_weight=dop_weight,
+                    min_t=min_timestep, max_t=max_timestep, references=references if oft else None)
+                if dop_loss is not None:
+                    dop_sum[0] += dop_loss
                     dop_sum[1] += 1
-                if oft and references is not None:
-                    references.backward(global_step, driver, dit, _MaskPrior(driver, dit, net, 1, swapped),
-                                        latents.device, accum)
                 for _p in _frozen_now:
                     _p.requires_grad_(True)
             pending += 1
@@ -3720,7 +3804,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         if adaptive:
             adaptive.epoch_boundary(epoch, recorder.moving_average, net.trainable_modules(), optimizer)
         # problem-image verdicts + queued caption fixes / auto-recaptions, re-encoded before the next epoch
-        watch.boundary(epoch + 1, dit, device, parkable=not swapped)
+        watch.boundary(epoch + 1, dit, device, parkable=not swapped, caption_writer=caption_writer)
 
         done = epoch + 1
         # the save schedule (the Training tab's How often to save; a fine-tune saves at whole rotations)
