@@ -123,3 +123,17 @@ def test_access_violation_only_during_mapping():
     assert not oom.mapping_advice(1, watch)
     watch.feed("[MOSS text] Encoder mapping complete")
     assert not oom.mapping_advice(3221225477, watch)
+
+
+def test_int8_oom_not_retried(monkeypatch):
+    from fizgig.modules.int8_train import _Int8FrozenLinear
+
+    def oom(*args):
+        raise torch.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(torch, "_int_mm", oom)
+    x = torch.ones((64, 32), dtype=torch.bfloat16)
+    w = torch.ones((32, 32), dtype=torch.int8)
+    scale = torch.ones((1, 32))
+    with pytest.raises(torch.OutOfMemoryError):
+        _Int8FrozenLinear.apply(x, w, scale, None)
