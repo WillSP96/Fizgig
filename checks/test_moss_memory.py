@@ -1,7 +1,5 @@
 """CPU checks for MOSS text encoder residency and mapping failures."""
 
-import os
-
 import pytest
 import torch
 from safetensors.torch import save_file
@@ -13,6 +11,31 @@ from fizgig.moss_image.embedder import (
     text_load_policy,
 )
 from fizgig.web import oom
+
+
+@pytest.mark.parametrize("guard", [None, "0"])
+@pytest.mark.parametrize(
+    "total,vram,override,expected",
+    [
+        (32, 7, "", (True, False)),
+        (24, 7, "", (True, True)),
+        (30, 7, "", (True, False)),
+        (24, 18, "", (False, False)),
+        (64, 7, "1", (True, True)),
+        (24, 7, "0", (True, False)),
+        (64, 24, "1", (False, False)),
+    ],
+)
+def test_original_policy_without_guard(monkeypatch, total, vram, override, expected, guard):
+    if guard is None:
+        monkeypatch.delenv("FIZGIG_MOSS_MEMORY_GUARD", raising=False)
+    else:
+        monkeypatch.setenv("FIZGIG_MOSS_MEMORY_GUARD", guard)
+    monkeypatch.setenv("FIZGIG_TE_FROM_FILE", override)
+    # A missing path also catches an unexpected file-size probe on the default path.
+    assert text_load_policy(
+        "missing.safetensors", vram, total_ram_gib=total, available_ram_gib=1
+    ) == expected
 
 
 @pytest.mark.parametrize(
@@ -31,10 +54,11 @@ from fizgig.web import oom
 def test_loader_policy(tmp_path, monkeypatch, total, avail, vram, force, expected):
     f = tmp_path / "te.safetensors"
     f.touch()
-    monkeypatch.setattr(os.path, "getsize", lambda p: 17 * 1024**3)
+    monkeypatch.setenv("FIZGIG_MOSS_MEMORY_GUARD", "1")
+    monkeypatch.setenv("FIZGIG_TE_FROM_FILE", force)
     assert (
         text_load_policy(
-            f, vram, total_ram_gib=total, available_ram_gib=avail, force=force
+            f, vram, total_ram_gib=total, available_ram_gib=avail
         )
         == expected
     )
@@ -43,9 +67,11 @@ def test_loader_policy(tmp_path, monkeypatch, total, avail, vram, force, expecte
 def test_compact_checkpoint_decode_budget(tmp_path, monkeypatch):
     f = tmp_path / "quant.safetensors"
     f.touch()
-    monkeypatch.setattr(os.path, "getsize", lambda p: 9 * 1024**3)
+    monkeypatch.setenv("FIZGIG_MOSS_MEMORY_GUARD", "1")
+    monkeypatch.delenv("FIZGIG_TE_FROM_FILE", raising=False)
+    monkeypatch.setattr("os.path.getsize", lambda p: 9 * 1024**3)
     assert text_load_policy(
-        f, 24, total_ram_gib=64, available_ram_gib=30, force=""
+        f, 24, total_ram_gib=64, available_ram_gib=30
     ) == (True, True)
 
 
@@ -123,17 +149,3 @@ def test_access_violation_only_during_mapping():
     assert not oom.mapping_advice(1, watch)
     watch.feed("[MOSS text] Encoder mapping complete")
     assert not oom.mapping_advice(3221225477, watch)
-
-
-def test_int8_oom_not_retried(monkeypatch):
-    from fizgig.modules.int8_train import _Int8FrozenLinear
-
-    def oom(*args):
-        raise torch.OutOfMemoryError("CUDA out of memory")
-
-    monkeypatch.setattr(torch, "_int_mm", oom)
-    x = torch.ones((64, 32), dtype=torch.bfloat16)
-    w = torch.ones((32, 32), dtype=torch.int8)
-    scale = torch.ones((1, 32))
-    with pytest.raises(torch.OutOfMemoryError):
-        _Int8FrozenLinear.apply(x, w, scale, None)

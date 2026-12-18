@@ -196,12 +196,7 @@ class MemoryEfficientSafeOpen:
         """
         self.filename = filename
         self.file = open(filename, "rb")
-        # Construction can fail before the caller enters the reader context.
-        try:
-            self.header, self.header_size = self._read_header()
-        except BaseException:
-            self.file.close()
-            raise
+        self.header, self.header_size = self._read_header()
         self.disable_numpy_memmap = disable_numpy_memmap
         self.mmap_cpu = mmap_cpu
 

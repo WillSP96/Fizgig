@@ -1,26 +1,20 @@
 # MOSS text encoder memory on Windows
 
-The text cache uses the encoder file chosen in Preferences. Changing transformer precision does not select another encoder file. Automatic loading estimates the RAM needed for the encoder and checks available RAM and VRAM. It can stream layers from disk even on a computer with 32 GB or more installed.
+By default, MOSS loads the text encoder on the GPU when at least 18 GiB of VRAM is free. With less VRAM it streams layers from RAM, or from disk on machines with less than 30 GiB of installed RAM. The transformer precision setting leaves the encoder file unchanged.
 
-A large BF16 encoder can temporarily use about twice its file size in Windows committed memory during mapping. Check Task Manager → Performance → Memory → Committed. Error 1455 indicates that Windows could not provide enough commit. A native access violation during this step can have other causes.
+## Optional memory guard
 
-Close other applications or increase the Windows paging file. To try disk streaming, close Fizgig, open PowerShell in the installation folder and run the following. The variable applies to launches from that shell.
+If Windows reports error 1455 while loading the encoder, close other applications or check the committed memory limit in Task Manager under Performance → Memory. A native access violation alone does not identify the cause.
+
+To let MOSS consider available RAM and checkpoint size even when the GPU can hold the encoder, close Fizgig and launch it from PowerShell in the installation folder.
 
 ```powershell
-$env:FIZGIG_TE_FROM_FILE = "1"
+$env:FIZGIG_MOSS_MEMORY_GUARD = "1"
 & ".\Launch Fizgig.bat"
 ```
 
-Remove the variable from the shell to restore Auto. Setting it to 0 explicitly bypasses the disk streaming safeguard.
+The guard estimates how much RAM loading and decoding the encoder may take. If memory is tight it reads one layer at a time from disk. This keeps BF16 precision and can slow caption processing. With the guard enabled, `FIZGIG_TE_FROM_FILE=1` forces disk streaming and `FIZGIG_TE_FROM_FILE=0` disables it.
 
-## Diagnostics
+For detailed diagnostics, set `$env:FIZGIG_MOSS_TEXT_TRACE = "1"` before launch. This independently enables memory, tensor and layer logging in the existing text cache process. Either option enables Windows mapping diagnostics.
 
-Set FIZGIG_MOSS_TEXT_TRACE to 1 in the launching shell to record memory, reader, tensor and layer details in the cache subprocess log. The following optional probes use the configured single BF16 encoder and existing Python installation. Close Fizgig first. Each stage runs separately because a native fault can end the process. The probes can temporarily consume substantial commit. They do not train or modify model weights.
-
-```powershell
-& ".\venv\Scripts\python.exe" -u .\moss_reader_probe.py
-& ".\venv\Scripts\python.exe" -u .\moss_context_probe.py --inspect
-& ".\venv\Scripts\python.exe" -u .\moss_commit_probe.py
-```
-
-Compare full embedding hashes, stage exit codes and the free commit immediately before each mapping. Record Python, Torch and safetensors versions. A successful run with more free commit does not exclude pressure in another run.
+Close the shell and relaunch normally to restore the defaults.

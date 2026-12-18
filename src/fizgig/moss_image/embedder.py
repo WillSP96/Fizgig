@@ -18,6 +18,7 @@ is cast to bf16, as the reference's from_pretrained(dtype=bfloat16) does (A_log 
 Tokenizer + chat template: OpenMOSS-Team/MOSS-Image-Base tokenizer/ (the description's helper_files).
 """
 import logging
+import os
 import sys
 
 import torch
@@ -295,10 +296,10 @@ def read_text_state_dict(path, dtype=torch.bfloat16, want=None) -> dict:
         # a part of the file (want): plain reads - safe_open maps the whole file, which on Windows counts the file's
         # size against the commit limit at every open, the RAM a layer-at-a-time read is there to save
         if cache_trace.enabled:
-            import os
             cache_trace.mark("open", file=os.path.basename(f), size=os.path.getsize(f),
                              reader="plain" if want is not None else "safe_open")
-        mapping = want is None and sys.platform == "win32"
+        mapping = (want is None and sys.platform == "win32"
+                   and (cache_trace.enabled or memory_guard_enabled()))
         if mapping:
             logger.info("[MOSS text] Mapping encoder weights on Windows")
         with (MemoryEfficientSafeOpen(f) if want is not None else safe_open(f, "pt")) as fh:
@@ -365,7 +366,6 @@ def from_file_wanted(total_ram_gb=None):
     RAM (about 17 GB): on computers with less than 30 GB (16 and 24 GB), where holding it crashed or leaned on the
     paging file. The DiT's file is read with plain reads then too (model.read_state_dict). FIZGIG_TE_FROM_FILE=1 / 0
     forces it either way."""
-    import os
     import psutil
     force = os.environ.get("FIZGIG_TE_FROM_FILE", "").strip()
     if force in ("0", "1"):
@@ -374,7 +374,11 @@ def from_file_wanted(total_ram_gb=None):
     return total < 30.0
 
 
-def text_load_policy(path, free_vram_gib, *, total_ram_gib=None, available_ram_gib=None, force=None):
+def memory_guard_enabled():
+    return os.environ.get("FIZGIG_MOSS_MEMORY_GUARD") == "1"
+
+
+def text_load_policy(path, free_vram_gib, *, total_ram_gib=None, available_ram_gib=None):
     """Select exact BF16 residency with a conservative *available* host RAM budget.
 
     A CPU-staged resident load can also exhaust host RAM on a large GPU. Use the
@@ -382,7 +386,11 @@ def text_load_policy(path, free_vram_gib, *, total_ram_gib=None, available_ram_g
     The checkpoint byte size is an upper-bound proxy, not a measured peak.
     Preserve the documented explicit FIZGIG_TE_FROM_FILE override.
     """
-    import os
+    if not memory_guard_enabled():
+        # Keep the original decision and short circuit without touching the checkpoint.
+        stream = free_vram_gib < 18.0
+        return stream, stream and from_file_wanted(total_ram_gib)
+
     import psutil
     from fizgig.moss_image.model import _files
     ram = psutil.virtual_memory()
@@ -398,7 +406,7 @@ def text_load_policy(path, free_vram_gib, *, total_ram_gib=None, available_ram_g
     required = max(17.0, disk_gib) + 8.0
     if 1.0 <= disk_gib < 15.0:
         required = max(required, 17.0 + disk_gib + 8.0)
-    override = os.environ.get("FIZGIG_TE_FROM_FILE", "").strip() if force is None else force
+    override = os.environ.get("FIZGIG_TE_FROM_FILE", "").strip()
     disk = override == "1" or (override != "0" and (total < 30.0 or available < required))
     stream = disk or free_vram_gib < 18.0
     mode = "disk-streamed" if disk else "RAM-streamed" if stream else "GPU-resident"
@@ -420,7 +428,6 @@ _RAM = {}                            # (path, mtime, dtype) -> the pinned state 
 def _kept_state_dict(path, dtype):
     """read_text_state_dict, kept in pinned RAM for the next prompt (0.5 s to the GPU, about 6 s from the file) when
     the computer has the room: the workbench loads the encoder for every new prompt."""
-    import os
     import psutil
     key = (os.path.abspath(path), os.path.getmtime(path), dtype)
     if key in _RAM:
@@ -441,7 +448,6 @@ def _kept_state_dict(path, dtype):
 
 def kept_gb(path):
     """GB of the state dict kept for `path`, 0.0 when none is."""
-    import os
     for (p, _, _), sd in _RAM.items():
         if p == os.path.abspath(path):
             return sum(v.numel() * v.element_size() for v in sd.values()) / 1024 ** 3
@@ -469,7 +475,7 @@ class MOSSTextEncoder:
         self.from_file = bool(from_file and stream and not int8)
         self.path, self.dtype = model_path, dtype
         if self.from_file:          # the embedding and the final norm only; each pass reads the layers
-            logger.info("[text encoder] reading embedding and final norm (layers remain on disk)")
+            cache_trace.mark("read embedding and final norm")
             sd = read_text_state_dict(model_path, dtype, want=lambda n: not n.startswith("language_model.layers."))
         else:
             sd = (_kept_state_dict(model_path, dtype) if keep_in_ram and not int8 and torch.cuda.is_available()
@@ -544,14 +550,9 @@ class MOSSTextEncoder:
     def _streamed(self, ids):
         """One layer-major pass: every caption through layer 0, then layer 1, ... (Qwen35TextModel.forward per
         caption, the layers moved to the GPU in turn)."""
-        import time
         m = self.model
         if not ids:
             return []
-        start = time.monotonic()
-        if self.from_file:
-            logger.info("[text encoder] disk-streamed pass: %d captions, %d tokens, %d layers",
-                        len(ids), sum(i.shape[1] for i in ids), len(m.layers))
         cache_trace.mark("embedding lookup and transfer", captions=len(ids))
         xs = [m.embed_tokens(i).to(self.device) for i in ids]
         cache_trace.mark("rotary embeddings")
@@ -570,8 +571,5 @@ class MOSSTextEncoder:
             finally:
                 cache_trace.mark("release layer", layer=li)
                 layer.to("meta" if self.from_file else "cpu")
-            if self.from_file and ((li + 1) % 4 == 0 or li + 1 == len(m.layers)):
-                logger.info("[text encoder] disk-streamed layer %d/%d (%.1fs)",
-                            li + 1, len(m.layers), time.monotonic() - start)
         cache_trace.mark("final norm and CPU copy")
         return [m.norm(x)[0].to(torch.bfloat16).cpu() for x in xs]
