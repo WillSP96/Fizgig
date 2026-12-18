@@ -5251,6 +5251,17 @@ class Handler(BaseHTTPRequestHandler):
                 _SESSION_KEY[0] = secrets.token_urlsafe(32)
                 update_prefs({"web_session_key": _SESSION_KEY[0]})
                 return self.json({"ok": True})
+            if path == "/api/prefs/model-paths":
+                desc = _files_family(b.get("family"))
+                if desc is None:
+                    raise ValueError("Unknown model family")
+                prefs = load_prefs()
+                missing = {}
+                for key in form.model_keys(desc):
+                    model_path = pref_path(prefs, key)
+                    if model_path and not os.path.exists(model_path):
+                        missing[key] = str(prefs[key]).strip()
+                return self.json({"missing": missing})
             if path == "/api/prefs":
                 # the workbench's render choice per model that offers it (description.workbench_render_choice)
                 render_keys = {f"workbench_render_{d.key}" for d in training_families()
