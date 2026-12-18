@@ -3,10 +3,12 @@
 # manager on 8080). You use Fizgig in your own browser - nothing here draws a screen.
 set -euo pipefail
 
+source /usr/local/bin/fork_source.sh || exit 1
+
 log() { echo "[fizgig] $*"; }
 
-REPO_URL="${FIZGIG_REPO:-https://github.com/shootthesound/Fizgig.git}"
-REPO_REF="${FIZGIG_REF:-master}"
+REPO_URL="$FIZGIG_REPO"
+REPO_REF="$FIZGIG_REF"
 APP_DIR="/workspace/Fizgig"
 
 mkdir -p /workspace/.cache /workspace/.insightface

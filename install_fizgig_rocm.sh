@@ -448,6 +448,13 @@ PY
 main() {
 
 cd "$FIZGIG_ROOT"
+if [[ -d venv ]]; then
+    echo "Unofficial Fizgig fork. Re-running this installer can replace your ROCm environment and dependencies."
+    if [[ ! -t 0 || ! -t 1 ]] || ! read -r -p "Continue updating? [y/N] " answer || [[ ! "$answer" =~ ^[yY]([eE][sS])?$ ]]; then
+        echo "Update cancelled."
+        exit 3
+    fi
+fi
 
 echo "============================================================"
 echo "  Fizgig Installer — AMD ROCm (Linux, pip wheels)"
