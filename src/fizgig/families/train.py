@@ -3838,10 +3838,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     + (f"({group_rates(optimizer)})  " if optimizer is not None and group_rates(optimizer) else "") +
                     f"peak VRAM {torch.cuda.max_memory_reserved() / 1024 ** 3:.1f} GB")
         if oft:
-            from fizgig.modules import int8_train as _oft_i8
             free, total = torch.cuda.mem_get_info(device)
             logger.info("[OFTv2] epoch memory: %s", json.dumps({
-                "int8_fallback_calls": _oft_i8._FALLBACK_COUNT,
                 "epoch": epoch + 1, "peak_allocated_bytes": torch.cuda.max_memory_allocated(device),
                 "peak_reserved_bytes": torch.cuda.max_memory_reserved(device),
                 "device_used_at_epoch_end_bytes": total - free, "device_total_bytes": total}))
