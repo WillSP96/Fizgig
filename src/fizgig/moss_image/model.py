@@ -383,6 +383,8 @@ def read_state_dict(path, dtype=torch.bfloat16, plain=False) -> dict:
     sd = {k: v for k, v in sd.items() if not k.endswith(".comfy_attention.config") and k != "rope.bands"}
     quant = [k[: -len(".comfy_quant")] for k in sd if k.endswith(".comfy_quant")]
     if quant:
+        import logging
+        logging.getLogger(__name__).warning("MOSS checkpoint contains %d quantized tensors; decoding is lossy and any later training quantization compounds it. Prefer original BF16 source for training.", len(quant))
         from fizgig.minimax.convrot import dequantize_int8_convrot, parse_comfy_quant
         for base in quant:
             conf = parse_comfy_quant(sd.pop(base + ".comfy_quant"))
