@@ -88,7 +88,8 @@ def test_cache_uses_original_text_policy(tmp_path, monkeypatch, oft, free, expec
     driver = desc.load_driver()
     driver.cache_stage("text", [], SimpleNamespace(batch_size=None), "cpu", aux)
     monkeypatch.setattr(quant, "free_vram_gb", lambda: free)
-    monkeypatch.setattr(embedder, "from_file_wanted", lambda: False)
+    monkeypatch.delenv("FIZGIG_WINDOWS_MEMORY_GUARD", raising=False)
+    monkeypatch.setattr(embedder, "from_file_wanted", lambda total_ram_gb=None: False)
     monkeypatch.setattr(driver, "from_pretrained", lambda cls, *a, **kw: cls)
     monkeypatch.setattr(embedder, "ensure_chat_template", lambda tok: tok)
 
