@@ -15,16 +15,17 @@ def execution(backend, strict, full_fp32=False):
     if backend not in BACKENDS:
         raise ValueError('Invalid OFTv2 attention backend')
     old_env = os.environ.get('CUBLAS_WORKSPACE_CONFIG')
-    if strict and old_env not in (':4096:8', ':16:8'):
-        if torch.cuda.is_initialized():
-            raise RuntimeError('Strict OFTv2 requires CUBLAS_WORKSPACE_CONFIG before CUDA initialization')
-        os.environ['CUBLAS_WORKSPACE_CONFIG'] = ':4096:8'
+    configure = strict and old_env not in (':4096:8', ':16:8')
+    if configure and torch.cuda.is_initialized():
+        raise RuntimeError('Strict OFTv2 requires CUBLAS_WORKSPACE_CONFIG before CUDA initialization')
     old = (torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled(),
            torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark, torch.backends.cuda.matmul.allow_tf32)
     selected = {'math': SDPBackend.MATH, 'flash': SDPBackend.FLASH_ATTENTION,
                 'cudnn': SDPBackend.CUDNN_ATTENTION, 'efficient': SDPBackend.EFFICIENT_ATTENTION}.get(backend)
     old_masked = model.sdpa_kernel
     try:
+        if configure:
+            os.environ['CUBLAS_WORKSPACE_CONFIG'] = ':4096:8'
         if strict:
             torch.use_deterministic_algorithms(True, warn_only=False)
             torch.backends.cudnn.deterministic = True

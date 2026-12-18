@@ -253,16 +253,18 @@ class Watch:
                                loss=float(raw[i]))
 
     # ---- epoch boundary --------------------------------------------------------------------------------
-    def boundary(self, epoch, dit, device, parkable=True):
+    def boundary(self, epoch, dit, device, parkable=True, *, caption_writer=None):
         """Reclassify, write problem_images.json, then apply queued caption edits and auto-recaptions."""
         if self.watch is not None:
             self.watch.epoch_boundary(epoch)
         try:
-            self._captions(epoch, dit, device, parkable)
+            self._captions(epoch, dit, device, parkable, caption_writer)
         except Exception:
+            if caption_writer is not None:
+                raise
             logger.warning("[caption-fix] caption repair failed this boundary - training continues", exc_info=True)
 
-    def _captions(self, epoch, dit, device, parkable):
+    def _captions(self, epoch, dit, device, parkable, caption_writer=None):
         path = os.path.join(self.output_dir, "loss_log", "caption_updates.json")
         processing = path + ".processing"
         updates = {}
@@ -316,32 +318,44 @@ class Watch:
                 return
             te = self.driver.load_text_encoder(self.te_path, device)
             try:
-                desc = self.driver.description
-                from fizgig.dataset.image_dataset import caption_lines, text_cache_alt_path, text_cache_alts
-                jobs = []          # (item, None for its own cache or the line's path, text): one per caption line
-                for _k, item, cap, _a in todo:
-                    lines = (caption_lines(cap) or [cap]) if self.multi_caption else [cap]
-                    jobs += [(item, None if j == 0 else text_cache_alt_path(item.text_encoder_output_cache_path, j),
-                              line) for j, line in enumerate(lines)]
-                for i in range(0, len(jobs), 4):
-                    chunk = jobs[i:i + 4]
-                    for (item, alt, text), cond in zip(chunk, self.driver.encode_text(te, [t for _, _, t in chunk])):
-                        if alt is None:
-                            item.caption = text
-                            self.driver.save_text_cache(item, cond)   # the loader reads this file every step
-                        else:
-                            cache.save_cond_file(desc, alt, text, cond, item.item_key)
-                if self.multi_caption:     # a caption that lost lines: its old lines' caches go, or they'd still train
+                if caption_writer is not None:
+                    caption_writer(te, todo)
+                else:
+                    desc = self.driver.description
+                    from fizgig.dataset.image_dataset import (
+                        caption_lines,
+                        text_cache_alt_path,
+                        text_cache_alts,
+                    )
+
+                    jobs = []          # (item, None for its own cache or the line's path, text): one per caption line
                     for _k, item, cap, _a in todo:
-                        keep = max(0, len(caption_lines(cap) or [cap]) - 1)
-                        for extra in text_cache_alts(item.text_encoder_output_cache_path)[keep:]:
-                            _remove(extra)
+                        lines = (caption_lines(cap) or [cap]) if self.multi_caption else [cap]
+                        jobs += [(item, None if j == 0 else text_cache_alt_path(item.text_encoder_output_cache_path, j),
+                                  line) for j, line in enumerate(lines)]
+                    for i in range(0, len(jobs), 4):
+                        chunk = jobs[i:i + 4]
+                        for (item, alt, text), cond in zip(chunk, self.driver.encode_text(te, [t for _, _, t in chunk])):
+                            if alt is None:
+                                item.caption = text
+                                self.driver.save_text_cache(item, cond)   # the loader reads this file every step
+                            else:
+                                cache.save_cond_file(desc, alt, text, cond, item.item_key)
+                    if self.multi_caption:     # a caption that lost lines: its old lines' caches go, or they'd still train
+                        for _k, item, cap, _a in todo:
+                            keep = max(0, len(caption_lines(cap) or [cap]) - 1)
+                            for extra in text_cache_alts(item.text_encoder_output_cache_path)[keep:]:
+                                _remove(extra)
                 ok = True
             finally:
                 self.driver.unload_text_encoder(te)
                 del te
                 gc.collect()
                 torch.cuda.empty_cache()
+        except Exception:
+            if caption_writer is not None:
+                _requeue(path, processing, updates)
+            raise
         finally:
             if parkable:
                 quant.move(dit, device)

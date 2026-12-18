@@ -2,16 +2,38 @@
 
 [Results](RESULTS.md) · [Methods](METHODOLOGY.md) · [Training guide](../../docs/oftv2.md)
 
-## CPU evidence checks
+## Start here: public evidence only (CPU)
 
-From the repository root use Python 3.12 with Pillow and WebP support. The release used Pillow 13.0.0. Font rendering and encoder versions can affect derived hashes. The [utility](../../checks/oftv2/benchmark_report.py) checks the release without any private data.
+The Git-tracked folder is a historical results archive, not a standalone training benchmark. No private files, GPU, model weights or ComfyUI are required for the following two commands. From the repository root, use Python 3.12 and install Pillow (with WebP support) and pytest if missing:
 
 ```sh
+python -m pip install pillow pytest
 python checks/oftv2/benchmark_report.py --output benchmarks/oftv2
 python -m pytest -q checks/oftv2/test_benchmark_report.py
 ```
 
-For a full audit, point the tool at the private snapshot's `workspace` directory. A new build requires a nonexistent destination with an existing parent. The tool renders the sheets and rebuilds the manifest. It copies the curated text and numerical extracts listed by the recipe as fixed inputs. It does not run training or recalculate them.
+The first command is read-only: it verifies listed public SHA-256 hashes, decodes contact sheets, checks dimensions and sheet hashes, and checks tile positions and recorded source/checkpoint hash links. It does not verify original source bytes unless `--root` is supplied. It prints a summary and exits zero on success; errors exit nonzero. It does not execute model code, generate images, recalculate metrics, or judge image quality. Expect seconds on a typical local disk.
+
+The second command runs 13 report-utility test cases using temporary synthetic images, not OFTv2 weights:
+
+| Cases | What is tested |
+| --- | --- |
+| 1 | Aspect-preserving fit, native crop, invalid crop and oversized label rejection |
+| 1 | Repeatable manifest, missing metadata as null, no overwrite, changed source and sheet detection |
+| 8 | Rejection of unsafe or malformed relative paths |
+| 1 | Symlink traversal rejection (may skip where symlinks are unavailable) |
+| 1 | Copy mismatch detection and no overwrite |
+| 1 | Rejection of an image whose recorded passing report has the wrong hash |
+
+Use `python -m pytest -v checks/oftv2/test_benchmark_report.py` to see individual cases. These tests do not validate training or inference. The existing implementation tests under `checks/oftv2/test_*.py` are separate; they require the repository source and relevant test dependencies. No unified `run_benchmark.py` command exists in the supplied checks tree.
+
+## Historical reproduction: private inputs required
+
+Everything below is optional and **not runnable from a public clone alone**. The private snapshot is the original benchmark artifact archive prepared for manual relocation by the maintainer, not a Git submodule or public download. Its `workspace/` directory preserves original repository-relative paths (research packages, outputs, graphs, datasets and caches). The planned staging location was `benchmark_archive/fizgig_oftv2_backpack_originals/`; its final location and completeness are not established by this public report. Ask the maintainer for an authorized copy and restoration inventory. No public download or redistribution permission is established. If access is unavailable, stop at the public evidence checks; there is currently no equivalent independent public training benchmark.
+
+Paths in the manifest and selection recipe are historical identifiers relative to that archived workspace, not missing files that Git should contain. The source map in `manifest.json` is the exact inventory of files needed for full source-hash verification. Model weights, Python environment and ComfyUI may be separate from the snapshot. Do not substitute arbitrary data or checkpoints for a historical reproduction.
+
+Set `SNAPSHOT` to the actual archive directory (shell variable in the examples below; in PowerShell use `$env:SNAPSHOT` or a quoted explicit path). For a full audit, point the tool at the private snapshot's `workspace` directory. A new build requires a nonexistent destination with an existing parent. The historical release used Pillow 13.0.0; font rendering and encoder versions can affect derived hashes. The tool renders the sheets and rebuilds the manifest. It copies the curated text and numerical extracts listed by the recipe as fixed inputs. It does not run training or recalculate them.
 
 ```sh
 python checks/oftv2/benchmark_report.py --root "$SNAPSHOT/workspace" --output benchmarks/oftv2
@@ -42,7 +64,7 @@ These are the original package entry points in order. Inspect the archived packa
 
 Use `trials/P_full/train_c5e0392a/probe-000002-state` for the recorded boundary. The E4 and E8 exports came from `trials/P_full/resume_e02_c36ea861`. The [milestone audits](metrics/p_full.json) give full hashes. The experimental implementation is bundled under the research package's `fg` directory.
 
-## Integrated implementation
+## Integrated implementation (private historical qualification)
 
 The [CPU comparison](../../checks/oftv2/compare_benchmark.py) requires the private research packages and E8 checkpoint. The [Windows validator](../../checks/oftv2/validate_windows.py) requires the local CUDA environment for training. Run ComfyUI on loopback port 7821 for sentinel and evaluation, and set `$env:COMFY_LORAS` to its writable LoRA directory. These commands create new files and may stage adapters for inference. Use new output paths. Retain `oft-full` under its original name for the archived comparisons.
 
@@ -55,5 +77,7 @@ $check = ".\checks\oftv2\validate_windows.py"
 & $python $check full .\output_loras\new-full
 & $python $check evaluate .\output_loras\new-full --loras $env:COMFY_LORAS
 ```
+
+The CPU comparison checks 256 reference schedule entries, eight exact output/gradient/AdamW/EMA comparisons against research arithmetic, and audits the historical E8 export. Smoke trains eight images for two epochs and resumes from epoch one; full trains the approved 128-image dataset for eight epochs. Sentinel and evaluate generate new images through ComfyUI, saving them under the output directory in `sentinel/` or `evaluation/`. The full evaluation compares base, original and integrated E2/E4/E8 images. Historical smoke training took about 9 minutes and full training about 4 hours 56 minutes on the RTX 3070 Ti; inference adds time. These are recorded runtimes, not guarantees. The scripts resolve research packages relative to the repository root and use archived model paths, so restore a separate working copy before running.
 
 Check loss records, raw and EMA resume differences, exported shapes, repeated sentinel history, zero strength and the matched images before interpreting the result. Missing external dependencies or changed precision, drivers, seeds, model files and sampler implementations can prevent reproduction. No new training or generation is needed to read this report.
