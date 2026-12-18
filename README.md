@@ -290,18 +290,6 @@ I'm available for consulting on local AI training pipelines, custom workflow too
 private model work — the same engineering that's in Fizgig, applied to your studio's
 hardware and IP. Get in touch: **peter@shootthesound.com**.
 
-### Experimental OFTv2 (local integration candidate)
+### Experimental OFTv2 for MOSS Image Base
 
-MOSS-Image Base only, experimental GUI and CLI: select **OFTv2 (experimental)** in the standard MOSS training form or use `--network_type oftv2 --oftv2_block_size 16 --precision auto --blocks_to_swap -1 --compile_blocks off`. Auto uses a provisional hardware-aware INT8/BF16 and swap estimate; explicit INT8 with 36 swapped blocks is the tested starting point through 1 MP. Use BF16 source weights, batch 1, gradient checkpointing, and a fixed LR or ordinary scheduler. Masked training, CPU EMA, native FP32 export and strict resume passed the Gate 2 GPU smoke tests. Gate 3 GPU and manual GUI qualification passed (INT8, 36 swapped blocks at 1 MP and 40 at 1.98 MP). Gate 4B1 measured 36 swaps at 1 MP and 40 at 1.98 MP; Gate 4B2 portable qualification includes mixed-bucket overhead and no longer automatically accepts the near-OOM 2 MP fit on an 8 GiB card. Native BF16 and representative INT8 kernels are checked at Start. Auto can consider resident BF16 on larger cards; performance beyond the tested 8 GiB Ampere configuration is unqualified. Gate 4B3-R1 qualified streaming INT8/BF16 loading and screened AdamW8bit, Muon and fixed-rate Adafactor. Gate 4C integrates these paths, experimental Prodigy, same-base previews and explicit attention/determinism settings; production GPU qualification is pending. AdamW is the recommended baseline. Adaptive LR, mixed adapters and compilation remain unsupported. See [CLI instructions](docs/CLI.md#experimental-moss-image-oftv2).
-
-To keep other subjects and styles closer to the base model, turn on **Reference preservation** and choose captioned examples without the trigger. Leave it off to train without extra passes. Each group has its own strength and frequency. The two groups can run on the same batch. Reference folders must be separate from training images.
-
-See the [training guide](docs/oftv2.md) for preservation, exports and resume, and the [historical results](benchmarks/oftv2/RESULTS.md) for measured memory use and examples of concept bleed.
-
-### OFTv2 Gate 4D inference qualification
-
-The historical inference checks used one adapter at a time in ComfyUI. Bypass mode, hooks and stacking remain unqualified. The [reproduction guide](benchmarks/oftv2/REPRODUCE.md) lists the private inputs needed to repeat those checks. Ordinary training and CPU tests need no benchmark archive.
-
-### OFTv2 Gate 4E-R4B experimental qualification
-
-Use an original BF16 MOSS safetensors checkpoint. OFTv2 now refuses prequantized checkpoint sources even with the standard loader; the general MOSS loader warns before lossy decoding. Runtime weight precision remains separate. CLI-only qualification controls (explicit `--precision int8 --blocks_to_swap 36`, adjust swap to fit): `--oftv2_activation bf16` (W8A16), `--oftv2_compute fp32`, `--oftv2_scaled`, `--oftv2_targets attention`, `--oftv2_shared_qkv`, `--oftv2_dropout 0.1`, `--oftv2_generator_cap 0.003`, and `--mask_prior 1.0` with masked training. Shared QKV plus dropout is not supported together. Scaled exports require a compatible ComfyUI-OFTv2 extension; old unscaled checkpoints retain their format. The cap is per-block effective-generator Frobenius norm, not spectral clipping. Experimental settings require explicit precision and swap (the auto planner is not calibrated for them). These options are not exposed in the GUI or recommended as defaults before GPU qualification. Full resume pins the options; changing them requires a new run. See the R4B qualification bundle README.
+In standard training, select **OFTv2 (experimental)** under Network. LoRA remains the default. Start with the original BF16 checkpoint, AdamW, batch size 1 and a fixed learning rate. See the [training guide](docs/oftv2.md) and [CLI options](docs/CLI.md#experimental-moss-image-oftv2).
