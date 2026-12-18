@@ -1340,12 +1340,13 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         from fizgig.oftv2.reference_config import validate_share
         validate_share((family_options or {}).get("lownoise_pct", ""))
     oft_contract = None
-    from fizgig.oftv2.r4b import validate_options, checkpoint_provenance
+    from fizgig.oftv2.r4b import validate_options
     r4b = validate_options(oft, precision, blocks_to_swap, masked_training, mask_prior,
                            oftv2_activation, oftv2_compute, oftv2_scaled, oftv2_targets, oftv2_shared_qkv,
                            oftv2_dropout, oftv2_generator_cap)
     if oft:
-        provenance = checkpoint_provenance(dit_path)
+        from fizgig.oftv2.source import training_source
+        provenance = training_source(dit_path, logger)
         logger.info("[OFTv2] checkpoint provenance: %s", json.dumps(provenance))
         from fizgig.oftv2.trainer import validate
         validate(desc.key, oftv2_block_size, precision, blocks_to_swap, optimizer_type, ema_decay,
@@ -2138,7 +2139,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         elif int(blocks_to_swap or 0) > 0:
             send_only = True
     if oft:
-        logger.info("[OFTv2] runtime quantization: source=BF16 weights=%s activations=%s rotation=%s; options=%s",
+        logger.info("[OFTv2] runtime quantization: source=%s weights=%s activations=%s rotation=%s; options=%s",
+                    "decoded INT8" if provenance["prequantized"] else "BF16",
                     precision, (oftv2_activation if precision == "int8" else "bf16"), oftv2_compute, json.dumps(r4b))
     dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only)
     if oft and oftv2_loader == "stream":
@@ -2545,6 +2547,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             md.pop("ss_network_alpha", None)
             md["ss_oftv2_block_size"] = str(oftv2_block_size)
             md["ss_oftv2_runtime"] = json.dumps(dict(source_dtype_counts=provenance["source_dtype_counts"], precision=precision,
+                prequantized=provenance["prequantized"],
                 activation=oftv2_activation if precision == "int8" else "bf16", compute=oftv2_compute, options=r4b), sort_keys=True)
         if context_lora_path:
             md.update({"ss_context_lora": os.path.basename(context_lora_path),

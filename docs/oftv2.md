@@ -1,6 +1,16 @@
 # MOSS Image OFTv2
 
-Under Training, choose MOSS Image Base, Standard training and OFTv2 in Network. Start with block size 16 and full targets. Attention-only excludes feed-forward layers. Each of Q, K and V has its own rotation. Select the original BF16 transformer. Explicit INT8 uses weight-only quantization with BF16 activations. Auto uses the existing hardware planner. Rotation arithmetic runs in FP32. Batch size is one, with gradient accumulation available.
+## Choosing the source checkpoint
+
+Use original BF16 for the configuration covered by the historical qualification runs. You can select **INT8** under **Memory & Precision** with that same file to reduce VRAM use.
+
+Both loaders also accept a single MOSS safetensors checkpoint with Comfy `int8_tensorwise` weights, including ConvRot. Fizgig warns and continues with your file. It decodes the stored weights and undoes any ConvRot rotation before applying the selected training precision. Runtime INT8 therefore rounds the decoded weights again. OFTv2 learns its own rotations in the decoded model’s coordinates.
+
+Prequantized sources are permitted but have not been numerically qualified. Additional rounding may affect preservation and adapter quality, especially on a different base. Compare the exported adapter on your intended inference model. Historical benchmarks still require their original source files.
+
+## Training
+
+Under Training, choose MOSS Image Base, Standard training and OFTv2 in Network. Start with block size 16 and full targets. Attention-only excludes feed-forward layers. Each of Q, K and V has its own rotation. Original BF16 is the recommended transformer source. Explicit INT8 uses weight-only quantization with BF16 activations. Auto uses the existing hardware planner. Rotation arithmetic runs in FP32. Batch size is one, with gradient accumulation available.
 
 Under Masked training, the background floor controls ordinary loss outside the mask. The prior weight separately matches the frozen model there. A full mask leaves no outside area. Under Subjects, enable the trigger-free option to use DOP and check the trigger and class replacement. Its weight applies to each additional pass and the interval counts microbatches.
 
