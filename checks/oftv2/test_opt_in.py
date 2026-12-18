@@ -182,15 +182,47 @@ def test_moss_adaptive_preset_and_background_reduction(tmp_path, method):
     run = settings(desc, values, tmp_path)
     command = launch.train_command(desc, run, launch.LaunchPlan())
     assert "--masked_training" in command
+    assert "BACKGROUND_KEPT" not in state["hidden"]
+    assert command[command.index("--background_kept") + 1] == "0.25"
     if method == gui.LABEL:
-        assert "BACKGROUND_KEPT" in state["hidden"]
-        assert "--background_kept" not in command
         assert not run["ADAPTIVE_LR"]
         assert run["LEARNING_RATE"] == 5e-5
         assert "prodigyplus" in state["disabled_choices"]["OPTIMIZER_TYPE"]
     else:
-        assert "BACKGROUND_KEPT" not in state["hidden"]
-        assert command[command.index("--background_kept") + 1] == "0.25"
         assert run["ADAPTIVE_LR"]
         assert command[command.index("--adaptive_lr_min") + 1] == "1e-4"
         assert command[command.index("--adaptive_lr_max") + 1] == "2e-4"
+
+
+@pytest.mark.parametrize(
+    "choice, expected",
+    [
+        ("Auto", "auto"),
+        ("Off (send all of it)", "1"),
+        ("To half", "0.5"),
+        ("To a quarter (fastest)", "0.25"),
+    ],
+)
+def test_oft_background_plan_matches_launch(tmp_path, choice, expected):
+    from fizgig.web import batch_plan
+
+    desc = get("moss_image")
+    values = dict(
+        form.DEFAULTS,
+        NETWORK_TYPE=gui.LABEL,
+        MASKED_TRAINING=True,
+        BACKGROUND_KEPT=choice,
+    )
+    for enabled in (True, False):
+        values["MASKED_TRAINING"] = enabled
+        plan = batch_plan.run_for(desc, values, {})
+        run = settings(desc, values, tmp_path)
+        command = launch.train_command(desc, run, launch.LaunchPlan())
+        actual = (
+            command[command.index("--background_kept") + 1]
+            if "--background_kept" in command
+            else "1"
+        )
+        assert (
+            actual == plan.get("background_kept", "1") == (expected if enabled else "1")
+        )

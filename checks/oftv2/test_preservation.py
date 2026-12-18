@@ -210,7 +210,8 @@ def test_weight_only_int8_backward():
     assert layer.weight.grad.isfinite().all() and layer.weight.grad.count_nonzero()
 
 
-def test_moss_epoch_resume_all_objectives(tmp_path):
+@pytest.mark.parametrize("kept", [1.0, 0.5, 0.25])
+def test_moss_epoch_resume_all_objectives(tmp_path, kept, monkeypatch):
     from fizgig.families.lora import FamilyLoRA
     from fizgig.families.train import _load_state
     from fizgig.moss_image.model import MOSSImageDiT
@@ -219,6 +220,16 @@ def test_moss_epoch_resume_all_objectives(tmp_path):
 
     driver = MOSS_IMAGE.load_driver()
     driver.oftv2_training = True
+    driver.background_kept = kept
+    selections = []
+    forward = driver._forward
+
+    def record_forward(dit, xt, t, cond, keep=None):
+        if keep is not None:
+            selections.append(keep.clone())
+        return forward(dit, xt, t, cond, keep)
+
+    monkeypatch.setattr(driver, "_forward", record_forward)
     driver.set_options({"lownoise_pct": "11:7:40:8:3"})
 
     def initialize():
@@ -238,10 +249,13 @@ def test_moss_epoch_resume_all_objectives(tmp_path):
         sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda epoch: 1.0)
         return net, opt, sched, EMAWeights(net, 0.98, on_cpu=True)
 
-    x = torch.ones(1, 16, 4, 4)
+    x = torch.ones(1, 16, 16, 16)
     cond = {"hidden_states": torch.ones(1, 5, 64)}
-    mask = torch.ones(1, 1, 4, 4)
-    save_file({"latent_4x4": x[0]}, str(tmp_path / "a_64x64_mossimage.safetensors"))
+    mask = torch.ones(1, 1, 16, 16)
+    save_file(
+        {"latent_4x4": x[0, :, :4, :4].contiguous()},
+        str(tmp_path / "a_64x64_mossimage.safetensors"),
+    )
     save_file(
         {"cond__hidden_states": cond["hidden_states"][0]},
         str(tmp_path / "a_mossimage_te.safetensors"),
@@ -262,9 +276,14 @@ def test_moss_epoch_resume_all_objectives(tmp_path):
     )
     net, opt, sched, ema = initialize()
 
-    def settings(net):
+    def settings(net, fraction=kept):
         return contract(
-            net, epochs=2, steps_per_epoch=2, accum=2, references=refs.contract
+            net,
+            epochs=2,
+            steps_per_epoch=2,
+            accum=2,
+            references=refs.contract,
+            background_kept=fraction,
         )
 
     def epoch(net, opt, sched, ema, index):
@@ -303,8 +322,19 @@ def test_moss_epoch_resume_all_objectives(tmp_path):
             loss_mask=mask,
             prior=_MaskPrior(driver, net.dit, net, 0.25, False),
         )
-    mask[:, :, :2] = 0.2
+    assert not selections
+    mask[:, :, :12] = 0.2
     epoch(net, opt, sched, ema, 0)
+    if kept < 1:
+        assert len(selections) == 4
+        for base, trained in zip(selections[::2], selections[1::2]):
+            assert torch.equal(base, trained)
+            assert 0 < trained.numel() < mask.numel()
+            assert torch.isin(torch.arange(12 * 16, 16 * 16), trained).all()
+        assert not torch.equal(selections[0], selections[2])
+    else:
+        assert not selections
+        assert "background_kept" not in settings(net)["settings"]
     folder = _save_state(
         tmp_path,
         "tiny",
@@ -318,6 +348,16 @@ def test_moss_epoch_resume_all_objectives(tmp_path):
     )
     epoch(net, opt, sched, ema, 1)
     other, optim, scheduler, avg = initialize()
+    with pytest.raises(ValueError, match="training settings"):
+        _load_state(
+            folder,
+            other,
+            optim,
+            "cpu",
+            "mossimage",
+            oft_contract=settings(other, 1.0 if kept < 1 else 0.25),
+            ema=avg,
+        )
     start, step, meta = _load_state(
         folder, other, optim, "cpu", "mossimage", oft_contract=settings(other), ema=avg
     )

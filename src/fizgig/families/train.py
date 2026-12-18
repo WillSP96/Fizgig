@@ -1589,7 +1589,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         logger.info(f"[masks] masked training: {masked_images} picture(s) with a mask, outside the mask counts "
                     f"x{float(mask_floor):g}")
     bg_kept = 1.0
-    if masked_training and not oft and getattr(desc, "background_thinning", False):
+    if masked_training and getattr(desc, "background_thinning", False):
         from fizgig.utils.gpu_backend import background_kept as _bg
         bg_kept = _bg(background_kept, desc.key)
         if bg_kept < 1.0:
@@ -1832,12 +1832,16 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         logger.info("[OFTv2] hardware: %s; INT8 probe: %s", hw, probe_why)
         measured = []
         profile_path = os.environ.get("FIZGIG_OFTV2_PROFILE", "")
-        if profile_path and not r4b and oftv2_attention == "auto" and not oftv2_deterministic and not sample_prompts and not resume_state_dir and optimizer_type.lower() == "adamw" and oftv2_block_size == 16:
+        if profile_path and bg_kept == 1.0 and not r4b and oftv2_attention == "auto" and not oftv2_deterministic and not sample_prompts and not resume_state_dir and optimizer_type.lower() == "adamw" and oftv2_block_size == 16:
             shapes = {tuple(k[-2:]) for ds in group.datasets for k in ds.batch_manager.bucket_resos}
             measured, profile_why = load_measurements(profile_path, fingerprint(),
                 scope(dit_path, shapes, oftv2_block_size, optimizer_type, ema_decay))
             logger.info("[OFTv2] local calibration: %s", profile_why)
         free = quant.free_vram_gb()
+        background_reserve = quant.thinning_extra_gb(bg_kept)
+        if background_reserve and (precision == "auto" or blocks_to_swap < 0):
+            free -= background_reserve
+            logger.info("[OFTv2] Background kept: reserved %.2f GiB for varying token counts on Windows", background_reserve)
         if oftv2_attention == "math" or (oftv2_deterministic and oftv2_attention == "auto"):
             # Conservative provisional allowance for FP32 attention intermediates; exact cost depends on tokens.
             extra = attention_reserve(mp_oft, oftv2_attention, oftv2_deterministic)
@@ -2381,6 +2385,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                                 ema=float(ema_decay or 0), scheduler=lr_scheduler, warmup=lr_warmup_steps,
                                 cycles=lr_scheduler_num_cycles, power=lr_scheduler_power, seed=seed,
                                 max_grad_norm=max_grad_norm, masked=bool(masked_training), mask_floor=mask_floor,
+                                background_kept=bg_kept,
                                 caption_dropout=caption_dropout, min_t=min_timestep, max_t=max_timestep,
                                 family_options=dict(family_options or {}), folder_repeats=folder_repeats,
                                 multi_caption=bool(multi_caption), loader=oftv2_loader, attention=oftv2_attention,

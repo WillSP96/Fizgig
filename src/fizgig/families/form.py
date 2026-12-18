@@ -1806,7 +1806,6 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             for k in off:
                 notes.setdefault(k, BATCH_OFF)
     if oft:
-        hidden.add("BACKGROUND_KEPT")
         if not values.get("FAMILY_DOP"):
             hidden |= {"OFTV2_DOP_WEIGHT", "OFTV2_DOP_EVERY"}
         if not values.get("REFERENCE_ON"):

@@ -43,6 +43,9 @@ def file_identity(path, *, content=False):
 
 
 def contract(net, **settings):
+    # Older OFTv2 runs always used every token. Keep that contract byte-compatible.
+    if settings.get("background_kept") == 1.0:
+        del settings["background_kept"]
     adapters = net.unique_oftv2_adapters() if hasattr(net, "unique_oftv2_adapters") else net.oftv2_adapters()
     if not adapters or len(adapters) != len(net.parameters()):
         raise ValueError('OFTv2 parameter layout is empty or inconsistent')

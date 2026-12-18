@@ -1985,8 +1985,7 @@ def background_kept(desc, st):
     """The Training tab's Background kept as train.py's --background_kept: "auto" (the trainer picks the share measured
     for the GPU: gpu_backend.BACKGROUND_KEPT_AUTO), "1" (all), "0.5" or "0.25"; all unless the family offers it and
     masked training runs."""
-    from fizgig.oftv2 import gui as oft_gui
-    if oft_gui.selected(desc, st) or not (getattr(desc, "background_thinning", False) and masked_on(desc, st)):
+    if not (getattr(desc, "background_thinning", False) and masked_on(desc, st)):
         return "1"
     v = str(st.get("BACKGROUND_KEPT") or "").lower()
     return ("auto" if v.startswith("auto") or not v else "0.25" if "quarter" in v

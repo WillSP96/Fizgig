@@ -56,7 +56,14 @@ def run_for(desc, values, files):
     from fizgig.oftv2 import gui as oft_gui
     if desc.key == "moss_image" and oft_gui.selected(desc, values):
         try:
-            return {"network_type": "oftv2", "block_size": oft_gui.block_size(values), "attention": values.get("OFTV2_ATTENTION", "auto"), "deterministic": bool(values.get("OFTV2_DETERMINISTIC", False))}
+            from fizgig.families import launch
+            run = {"network_type": "oftv2", "block_size": oft_gui.block_size(values),
+                   "attention": values.get("OFTV2_ATTENTION", "auto"),
+                   "deterministic": bool(values.get("OFTV2_DETERMINISTIC", False))}
+            kept = launch.background_kept(desc, values)
+            if kept != "1":
+                run["background_kept"] = kept
+            return run
         except ValueError:
             return None
     if not desc.own_plan:
@@ -257,15 +264,20 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
         from fizgig.oftv2.planner import plan as oft_plan, attention_reserve
         try:
             from fizgig.oftv2.hardware import inventory
+            from fizgig.utils.gpu_backend import background_kept
             hw = inventory()
+            kept = background_kept(run.get("background_kept", "1"), desc.key)
+            background_reserve = quant.thinning_extra_gb(kept)
             extra = attention_reserve(float(mp), run.get("attention", "auto"), run.get("deterministic", False))
             if precision == "auto" or int(swap) < 0:
-                free -= extra
+                free -= extra + background_reserve
                 if free <= 0:
-                    raise ValueError("Math attention's provisional extra memory exceeds available VRAM; lower MP or use explicit measured placement")
+                    raise ValueError("The extra memory for attention and masked training exceeds available VRAM; lower MP or use explicit measured placement")
             p, n, why = oft_plan(precision, int(swap), float(mp), int(run["block_size"]), free, quant.card_gb(),
                                  native_bf16=hw['native_bf16'])
             msg = f"OFTv2 target-size estimate: {p}, {n} swapped blocks. {why}. Math attention extra-memory allowance {extra:.2f} GiB (provisional). Actual largest bucket and kernels are checked at Start."
+            if background_reserve and (precision == "auto" or int(swap) < 0):
+                msg += f" Includes {background_reserve:g} GiB for varying token counts on Windows."
         except (ValueError, OSError) as e:
             msg = str(e)
         print(json.dumps({"note": msg}))
