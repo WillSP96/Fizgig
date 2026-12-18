@@ -20,6 +20,8 @@ The [native-scale crops](evidence/detail.webp) show buckle placement, stitching,
 
 ## Training and provenance
 
+Original evaluation images, retained checkpoints, datasets and supporting records are available in the [public Hugging Face artifact archive](https://huggingface.co/datasets/Chocoholic96/fizgig_oftv2_hf). See [artifact access and restoration](REPRODUCE.md#historical-reproduction-public-artifacts-and-external-dependencies) for verification and exclusions. The publication does not constitute a new training or inference run.
+
 The research run was `oft_success_first_external_v1` on a GeForce RTX 3070 Ti, Python 3.14.5, Torch 2.15.0+cu134 and CUDA 13.4. A refused connection and an incomplete-stage guard appear in the history. Training recovered from the committed epoch-2 state of `train_c5e0392a` into `resume_e02_c36ea861`. The 256 restored and 768 new microbatches give 1,024 total, with 256 optimizer updates. One update record was reconstructed from the checkpoint. The recorded 13,049.2707898 seconds cover only the resumed segment.
 
 | Research export | SHA-256 prefix | Mean logged loss for that epoch |
