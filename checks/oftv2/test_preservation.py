@@ -218,6 +218,7 @@ def test_moss_epoch_resume_all_objectives(tmp_path):
     from fizgig.training.ema import EMAWeights
 
     driver = MOSS_IMAGE.load_driver()
+    driver.oftv2_training = True
     driver.set_options({"lownoise_pct": "11:7:40:8:3"})
 
     def initialize():

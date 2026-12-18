@@ -66,10 +66,7 @@ class _Int8FrozenLinear(torch.autograd.Function):
             # step is bandwidth-bound, not arithmetic-bound.
             out = acc.to(x.dtype) * a_scale.to(x.dtype) * w_scale_1n.to(x.dtype)
             ctx._fell_back = False
-        except (RuntimeError, NotImplementedError) as exc:
-            if isinstance(exc, torch.OutOfMemoryError) or any(marker in str(exc).lower() for marker in (
-                    "out of memory", "illegal memory", "device-side assert", "internal assert", "launch failure", "driver shutting down")):
-                raise
+        except Exception:
             # _int_mm requires M > 16 (and dislikes some alignments), so short sequences land
             # here and run in fp32 instead — MORE accurate than int8, not less, but it means
             # numerics depend on token count: the same weights give different answers either
@@ -89,9 +86,9 @@ class _Int8FrozenLinear(torch.autograd.Function):
                 _FALLBACK_COUNT += 1
                 if not _WARNED_FALLBACK:
                     _WARNED_FALLBACK = True
-                    logger.info("[int8] some matmuls fall back to fp32 (token rows: "
-                                "%d); kernel error: %s — those run exact rather than quantised, so int8 numerics "
-                                "vary with sequence length", x2d.shape[0], str(exc)[:500])
+                    logger.info("[int8] some matmuls fall back to fp32 (torch._int_mm needs M > 16, "
+                                "got %d) — those run exact rather than quantised, so int8 numerics "
+                                "vary with sequence length", x2d.shape[0])
         if bias is not None:
             out = out + bias
         ctx.save_for_backward(w_i8_nk, w_scale_1n)

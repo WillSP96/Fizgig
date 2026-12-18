@@ -1336,7 +1336,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         raise ValueError("Reference preservation requires MOSS OFTv2")
     if oft and dop and (not math.isfinite(dop_weight) or dop_weight < 0 or dop_every < 1):
         raise ValueError("Invalid OFTv2 DOP weight or interval")
-    if desc.key == "moss_image":
+    if oft and desc.key == "moss_image":
         from fizgig.oftv2.reference_config import validate_share
         validate_share((family_options or {}).get("lownoise_pct", ""))
     oft_contract = None
@@ -1377,6 +1377,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     driver = desc.load_driver()
     driver.set_options(dict(family_options or {}))      # before the data: an option may shape the dataset
     if oft:
+        driver.oftv2_training = True
         driver.int8_weight_only = oftv2_activation == "bf16"
     if oft and oftv2_loader == "stream":
         from types import MethodType

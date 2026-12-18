@@ -32,7 +32,17 @@ def key_map(header, expected):
 class Reader:
     def __init__(self,path,expected):
         from fizgig.krea2.safetensors_utils import MemoryEfficientSafeOpen
-        self.reader=MemoryEfficientSafeOpen(str(path),disable_numpy_memmap=True)
+
+        class StreamFile(MemoryEfficientSafeOpen):
+            def _read_header(self):
+                # Construction can fail before Reader enters its context.
+                try:
+                    return super()._read_header()
+                except BaseException:
+                    self.file.close()
+                    raise
+
+        self.reader = StreamFile(str(path), disable_numpy_memmap=True)
         try:self.mapping=key_map(self.reader.header,expected)
         except BaseException:
             self.reader.file.close();raise

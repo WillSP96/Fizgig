@@ -667,13 +667,17 @@ class FamilyLoRA:
         return n
 
     def remove(self, name):
-        """Drop a frozen adapter's weights entirely."""
+        """Drop the adapter and its dispatch state, keeping the wrapped base intact."""
+        if name == TRAINABLE:
+            self._trainable_scale = {}
         st = self._frozen.get(name)
         if st and st.get("bias_saved"):
             st["on"] = False
             self._apply_biases(name)
         for w in self.wrapped.values():
             if name in w.adapters:
+                if name == TRAINABLE and getattr(w, "_oftv2", False):
+                    w._oftv2 = False
                 del w.adapters[name]
                 w.scales.pop(name, None)
         self._frozen.pop(name, None)

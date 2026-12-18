@@ -43,7 +43,7 @@ def test_actual_command(tmp_path,parser_stub,b,lr,opt,epochs,resume,init):
 
 @pytest.mark.parametrize('b',[16,32])
 def test_all_block_rotation_diagnostics(tmp_path,b):
-    torch.set_num_threads(2);g=torch.Generator().manual_seed(42)
+    g = torch.Generator().manual_seed(42)
     # Full target inventory, smaller test projection dimensions for a bounded CPU test.
     path=tmp_path/'test.safetensors';t={k:torch.randn(3,b*(b-1)//2,generator=g)*.0001 for k in expected()};save_file(t,str(path));r=e.layer_stats(path,b);assert set(r)==set(t);assert all(0<v['generator']['max'] and v['orthogonality']['max']<1e-3 for v in r.values())
     t[next(iter(t))].fill_(2.0);save_file(t,str(path))

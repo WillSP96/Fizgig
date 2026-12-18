@@ -1942,7 +1942,7 @@ def dop_on(desc, st):
 
 MASK_FLOORS = ("0 - not at all", "0.05", "0.1 (recommended)", "0.2", "0.3", "0.5")
 # masked prior preservation (OneTrainer's weight): outside the mask, the model's own picture at this weight
-MASK_PRIORS = ("Off", "0.25", "0.5", "1", "2")
+MASK_PRIORS = ("Off", "0.5", "1", "2")
 
 
 def no_photos(folder, include_subfolders=False):
@@ -2114,13 +2114,13 @@ def start_problems(desc, inputs):
     from fizgig.families import checks
     v = inputs
     out = checks.learning_rate(v)
+    from fizgig.oftv2 import gui as oft_gui
     from fizgig.oftv2 import reference_config
-    if desc.key == "moss_image":
+    if desc.key == "moss_image" and oft_gui.selected(desc, v):
         try:
             reference_config.validate_share(v.get("MOSS_LOWNOISE_PCT", ""))
         except ValueError as error:
             out.append(str(error))
-    from fizgig.oftv2 import gui as oft_gui
     if oft_gui.selected(desc, v):
         if desc.key != "moss_image" or ft_on(desc, v) or slider_on(desc, v) or edit_on(desc, v):
             out.append("OFTv2 requires MOSS-Image with Standard training kind.")

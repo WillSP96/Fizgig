@@ -142,17 +142,20 @@ class MOSSImageDriver(FamilyDriver):
         from fizgig.flux3.autoencoder import load_flux3_vae
         return load_flux3_vae(path, device=device)
 
+    oftv2_training = False
+
     def load_text_encoder(self, path, device):
         """Text-only Qwen3.5-9B (no vision tower, LM head or MTP head) in bf16: resident (about 15 GB) when it fits
         the free VRAM with room to run, else streamed layer-major from the CPU (embedder.MOSSTextEncoder) - still
         exact bf16, which OpenMOSS ask for (their text encoder is "much more unstable than DiT"), not 8-bit."""
         from fizgig.families.quant import free_vram_gb
-        from fizgig.moss_image.embedder import MOSSTextEncoder, TOKENIZER_REPO, ensure_chat_template, text_load_policy
+        from fizgig.moss_image.embedder import MOSSTextEncoder, TOKENIZER_REPO, ensure_chat_template, from_file_wanted
         from transformers import AutoTokenizer
         tok = ensure_chat_template(self.from_pretrained(AutoTokenizer, TOKENIZER_REPO, subfolder="tokenizer"))
-        stream, from_file = text_load_policy(path, free_vram_gb())
+        stream = free_vram_gb() < 18.0
+        # streamed on a computer without the RAM to hold it (16 / 24 GB): read from the file, a layer at a time
         return MOSSTextEncoder(path, device=device, stream=stream, tokenizer=tok,
-                               keep_in_ram=self.keep_text_encoder, from_file=from_file)
+                               keep_in_ram=self.keep_text_encoder, from_file=stream and from_file_wanted())
 
     def text_encoder_gb(self, path):
         """The language model alone once it has loaded (the file also holds the vision tower and heads)."""
@@ -300,7 +303,7 @@ class MOSSImageDriver(FamilyDriver):
         noise = torch.randn(x0.shape, generator=generator).to(x0.device)
         t = self._sample_t(generator, min_t, max_t, self._t_mu())
         xt = (1 - t) * x0 + t * noise
-        if prior is not None and loss_mask is not None and bool((loss_mask >= 1).all()):
+        if self.oftv2_training and prior is not None and loss_mask is not None and bool((loss_mask >= 1).all()):
             if not getattr(self, "_warned_full_mask", False):
                 import warnings
                 warnings.warn("Full mask: outside-mask preservation has no effect.", stacklevel=2)
@@ -328,7 +331,7 @@ class MOSSImageDriver(FamilyDriver):
         if base is not None:
             concept = loss
             loss = with_prior(concept, prior, base, (pred - base).pow(2).mean(dim=1), mw, wgt)
-            if os.environ.get("FIZGIG_OFTV2_LOSS_LOG") == "1":
+            if self.oftv2_training and os.environ.get("FIZGIG_OFTV2_LOSS_LOG") == "1":
                 logger.info("[preservation] concept=%g outside_weighted=%g", concept.detach().item(),
                             (loss - concept).detach().item())
         return loss, {"t": t}

@@ -515,17 +515,18 @@ def form(desc):
                       "the model as it was, so the model's own man (or woman ...) is what stays. Empty, the trigger "
                       "word is just left out of them.\n"
                       "Fizgig LoRA Isolation: the box shows what Fizgig found. Type over it only if that is wrong."))],
-        *([_row("OFTV2_DOP_WEIGHT", "DOP weight", hint="Weight per trigger-free pass."),
-           _row("OFTV2_DOP_EVERY", "DOP interval (microbatches)", hint="One additional pass every N microbatches."),
-           _row("REFERENCE_ON", "Preserve reference predictions", "check",
-                "Match the frozen model on captioned images. Each pass adds a student prediction and, on a cache miss, a teacher prediction. Conventional regularisation is incompatible.",
+        *([_row("OFTV2_DOP_WEIGHT", "Strength without the trigger", hint="How strongly to keep the original result when the trigger is replaced by the class word (DOP)."),
+           _row("OFTV2_DOP_EVERY", "Steps between trigger-free passes", hint="Count individual batches before gradient accumulation. 2 adds a pass every other batch."),
+           _row("REFERENCE_ON", "Keep other subjects and styles closer to the base model", "check",
+                "Use captioned examples of what should stay the same. Each extra pass takes time, especially the first time an image is used. Turn off conventional regularisation first.",
                 fold="references", fold_label="Reference preservation", fold_on="REFERENCE_ON"),
            *[row for group in ("GENERAL", "RELATED") for row in (
-               _row(f"REFERENCE_{group}_DIR", group.title() + " references", "folder",
+               _row(f"REFERENCE_{group}_DIR", group.title() + " reference folder", "folder",
                     "Optional folder of images with matching captions. Use captions without the trigger.", fold="references"),
-               _row(f"REFERENCE_{group}_WEIGHT", group.title() + " weight", fold="references"),
-               _row(f"REFERENCE_{group}_COUNT", group.title() + " passes per 16 microbatches", fold="references"))],
-           _row("REFERENCE_NOISE", "Noise realizations per image", hint="Cached as needed. See the training log for hits and misses.", fold="references")]
+               _row(f"REFERENCE_{group}_WEIGHT", group.title() + " strength", hint="Higher values give these examples more influence. Zero turns this group off.", fold="references"),
+               _row(f"REFERENCE_{group}_COUNT", group.title() + " passes per 16 batches",
+                    hint="Count batches before gradient accumulation. Both groups can run on the same batch.", fold="references"))],
+           _row("REFERENCE_NOISE", "Noise variations per image", hint="Use 1 to 64. More variations use more cache space as training progresses.", fold="references")]
           if "oftv2" in desc.network_types else []),
         # last, under everything that changes them: what training will use, per subject (one of its own captions)
         *[_row(f"_subject{n}_as", f"Subject {n} - what training will use", "note", hint_labels=True)
@@ -580,10 +581,12 @@ def form(desc):
             _row("MASK_PRIOR", "Outside the mask, keep the model's own picture (prior preservation)", "choice",
                  "Off: outside the mask the LoRA still learns a little of your photos (as much as How much outside "
                  "the mask counts says).\n"
-                 "0.5, 1 or 2: outside the mask it learns to draw what the model itself would, so backgrounds and the "
+                 + ("0.25, " if desc.key == "moss_image" else "")
+                 + "0.5, 1 or 2: outside the mask it learns to draw what the model itself would, so backgrounds and the "
                  "model's look stay its own. The higher the number, the firmer.\n"
                  "Speed: each step takes up to about half as long again.",
-                 launch.MASK_PRIORS, hint_labels=True),                 # one spaced line per choice, name in bold
+                 ("Off", "0.25", *launch.MASK_PRIORS[1:]) if desc.key == "moss_image" else launch.MASK_PRIORS,
+                 hint_labels=True),                 # one spaced line per choice, name in bold
         ])
     add("subjects", "Subjects", "training", subjects,
         help={"href": VIDEO, "text": "How to set up Fizgig LoRA Isolation",
@@ -1004,6 +1007,16 @@ def apply_preset(desc, values, preset, whole=False):
     return out
 
 
+_OFT_CONTROLS = set(reference_config.DEFAULTS) | oft_gui.NUMERIC_KEYS | {"OFTV2_BLOCK_SIZE", "OFTV2_INIT_WEIGHTS"}
+
+
+def _omit_inactive_oft(desc, values):
+    """Keep stale controls out of conventional presets and queued launch inputs."""
+    if desc.key != "moss_image" or not oft_gui.selected(desc, values):
+        for key in _OFT_CONTROLS:
+            values.pop(key, None)
+
+
 def to_preset(desc, values):
     """The form's values as a saved preset, in the desktop's format (presets/<model>/<name>.json): its settings by
     the same keys, the kind of training as FAMILY_EDIT / FAMILY_SLIDER / FAMILY_FT, Multi Concept's folder as the
@@ -1014,6 +1027,7 @@ def to_preset(desc, values):
     out = {k: v for k, v in values.items() if not k.startswith("__") and k not in model_keys and k != "FAMILY_KIND"
            and not _not_in_preset(k) and k not in {d for d, _t, _c in CONCEPT_ROWS}
            and not (k == "LORA_OUTPUT_DIR" and not str(v or "").strip())}      # an empty folder = the default
+    _omit_inactive_oft(desc, out)
     out.update(FAMILY_EDIT=kind == "edit", FAMILY_SLIDER=kind == "slider", FAMILY_FT=kind == "finetune")
     if desc.multi_concept:
         out["MINIMAX_CONCEPT_DIRS"] = [str(values.get(d) or "").strip()
@@ -1757,8 +1771,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         if kind != "standard":
             notes["NETWORK_TYPE"] += " Switch Training kind to Standard LoRA before starting OFTv2."
     else:
-        hidden |= set(reference_config.DEFAULTS)
-        hidden |= {"OFTV2_BLOCK_SIZE", "OFTV2_INIT_WEIGHTS"} | oft_gui.NUMERIC_KEYS
+        hidden |= _OFT_CONTROLS
     return {"hidden": sorted(hidden), "disabled": sorted(disabled), "notes": notes, "kind": kind,
             "media": sorted(media), "turbo_file": bool(speed_file), "force": force, "actions": actions,
             "shown": shown, "checkpoint_file": bool(checkpoint_file), "labels": labels, "checkpoint_turbo": ck_turbo,
@@ -1895,6 +1908,7 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
         v.update(oft_gui.forced(desc, v))
         v.update(NETWORK_DIM="16", NETWORK_ALPHA="16")  # unused placeholders for shared CLI
         send_only_swap = False
+    _omit_inactive_oft(desc, v)
     kind = _kind(desc, v)
     b = lambda k: bool(v.get(k))
     s = lambda k: str(v.get(k, "") if v.get(k) is not None else "").strip()

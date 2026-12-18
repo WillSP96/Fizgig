@@ -352,43 +352,6 @@ def from_file_wanted(total_ram_gb=None):
     return total < 30.0
 
 
-def text_load_policy(path, free_vram_gib, *, total_ram_gib=None, available_ram_gib=None, force=None):
-    """Select exact BF16 residency with a conservative *available* host RAM budget.
-
-    A CPU-staged resident load can also exhaust host RAM on a large GPU. Use the
-    existing disk-streamed encoder in that case, not a quantized substitute.
-    The checkpoint byte size is an upper-bound proxy, not a measured peak.
-    Preserve the documented explicit FIZGIG_TE_FROM_FILE override.
-    """
-    import os
-    import psutil
-    from fizgig.moss_image.model import _files
-    ram = psutil.virtual_memory()
-    gib = 1024 ** 3
-    total = ram.total / gib if total_ram_gib is None else total_ram_gib
-    available = ram.available / gib if available_ram_gib is None else available_ram_gib
-    paths = _files(os.fspath(path))
-    if not paths:
-        raise FileNotFoundError(f"No text encoder safetensors found at {path}")
-    disk_gib = sum(os.path.getsize(p) for p in paths) / gib
-    # Full language model needs roughly 17 GiB; compact weights may coexist with
-    # their BF16 decode. Budget more, not less, for a compact checkpoint.
-    required = max(17.0, disk_gib) + 8.0
-    if 1.0 <= disk_gib < 15.0:
-        required = max(required, 17.0 + disk_gib + 8.0)
-    override = os.environ.get("FIZGIG_TE_FROM_FILE", "").strip() if force is None else force
-    disk = override == "1" or (override != "0" and (total < 30.0 or available < required))
-    stream = disk or free_vram_gib < 18.0
-    mode = "disk-streamed" if disk else "RAM-streamed" if stream else "GPU-resident"
-    logger.info("[text encoder] MOSS BF16 loader: %s; available RAM %.2f/%.2f GiB, "
-                "checkpoint %.2f GiB, estimated full-load RAM requirement %.2f GiB, "
-                "free VRAM %.2f GiB, override=%s", mode, available, total, disk_gib,
-                required, free_vram_gib, override or "auto")
-    if override == "0" and available < required:
-        logger.warning("[text encoder] full load explicitly forced despite low available RAM")
-    return stream, disk
-
-
 STREAM_TOKENS = 1 << 18           # a streamed pass's captions: about 2 GB of bf16 hidden states at width 4096
 
 
@@ -445,7 +408,6 @@ class MOSSTextEncoder:
         self.from_file = bool(from_file and stream and not int8)
         self.path, self.dtype = model_path, dtype
         if self.from_file:          # the embedding and the final norm only; each pass reads the layers
-            logger.info("[text encoder] reading embedding and final norm (layers remain on disk)")
             sd = read_text_state_dict(model_path, dtype, want=lambda n: not n.startswith("language_model.layers."))
         else:
             sd = (_kept_state_dict(model_path, dtype) if keep_in_ram and not int8 and torch.cuda.is_available()
@@ -457,7 +419,6 @@ class MOSSTextEncoder:
             raise ValueError(f"{model_path}: not the Qwen3.5-9B text encoder - missing {missing[:5]} "
                              f"({len(missing)}), unexpected {unexpected[:5]} ({len(unexpected)})")
         self.device = torch.device(device)
-        del sd  # do not retain a second reference during placement or tokenizer loading
         if int8:
             from fizgig.qwen_image21.embedder import _int8_weights
             n = _int8_weights(wrapper, "language_model.layers.", self.device)
@@ -494,10 +455,8 @@ class MOSSTextEncoder:
     @torch.no_grad()
     def encode_one(self, prompt: str) -> torch.Tensor:
         """prompt -> (L, 4096) bf16 on CPU, L the formatted prompt's real token count (at most 4096)."""
-        ids = self.token_ids(prompt)
-        if self.stream:
-            return self._streamed([ids])[0]
-        return self.model(ids.to(self.device))[0].to(torch.bfloat16).cpu()
+        ids = self.token_ids(prompt).to(self.device)
+        return self.model(ids)[0].to(torch.bfloat16).cpu()
 
     def encode(self, prompts):
         prompts = [prompts] if isinstance(prompts, str) else list(prompts)
@@ -517,14 +476,7 @@ class MOSSTextEncoder:
     def _streamed(self, ids):
         """One layer-major pass: every caption through layer 0, then layer 1, ... (Qwen35TextModel.forward per
         caption, the layers moved to the GPU in turn)."""
-        import time
         m = self.model
-        if not ids:
-            return []
-        start = time.monotonic()
-        if self.from_file:
-            logger.info("[text encoder] disk-streamed pass: %d captions, %d tokens, %d layers",
-                        len(ids), sum(i.shape[1] for i in ids), len(m.layers))
         xs = [m.embed_tokens(i).to(self.device) for i in ids]
         ropes = [m.rope(x.shape[1], x.device, x.dtype) for x in xs]
         for li, layer in enumerate(m.layers):
@@ -534,11 +486,6 @@ class MOSSTextEncoder:
                 layer.load_state_dict({k[len(pre):]: v for k, v in sd.items()}, strict=True, assign=True)
                 del sd
             layer.to(self.device)
-            try:
-                xs = [layer(x, c, s) for x, (c, s) in zip(xs, ropes)]
-            finally:
-                layer.to("meta" if self.from_file else "cpu")
-            if self.from_file and ((li + 1) % 4 == 0 or li + 1 == len(m.layers)):
-                logger.info("[text encoder] disk-streamed layer %d/%d (%.1fs)",
-                            li + 1, len(m.layers), time.monotonic() - start)
+            xs = [layer(x, c, s) for x, (c, s) in zip(xs, ropes)]
+            layer.to("meta" if self.from_file else "cpu")
         return [m.norm(x)[0].to(torch.bfloat16).cpu() for x in xs]
