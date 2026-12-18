@@ -10,7 +10,9 @@ Clean-end share controls training noise. Choose Native for MOSS sampling, Single
 
 Initialize OFTv2 weights starts a fresh optimizer and EMA from an export. Resume Training restores an epoch boundary, including raw adapter weights, optimizer, scheduler, EMA when enabled, and RNG. Keep the original training plan and cache files. Older direct-matrix FP32 training states use different arithmetic. Start a new schedule from their exported weights.
 
-## Windows qualification
+## Windows qualification (private historical benchmark)
+
+These commands are not runnable from a public clone alone. See [public evidence checks and private archive requirements](../benchmarks/oftv2/REPRODUCE.md). The public report checks require no models and do not train or generate images. The historical qualification below requires an authorized restored archive and separately supplied model and inference environment.
 
 Run these PowerShell commands from the existing workspace. The local benchmark package supplies the approved dataset, caches, model paths, hashes and ComfyUI graph. Use fresh output directories and an idle ComfyUI instance. The sentinel stages a copy of the export in the LoRA folder and requests model unloading before the repeat. Inspect the training log if the subprocess stops.
 

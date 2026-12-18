@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import shutil
+import time
 from pathlib import Path, PureWindowsPath
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -238,8 +239,21 @@ if __name__ == "__main__":
     )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    started = time.perf_counter()
+    print(f"OFTv2 historical evidence: {args.output}", flush=True)
     if args.recipe:
         if not args.root:
             parser.error("Building requires --root")
         build(args.root, args.recipe, args.output)
     validate(args.output, args.root)
+    manifest = read(args.output / "manifest.json")
+    print(f"PASS: {len(manifest['files'])} public file hashes")
+    print(f"PASS: {len(manifest['sheets'])} contact sheets (decode, dimensions, hashes)")
+    print(f"PASS: {len(manifest['tiles'])} tile positions and recorded source links")
+    if args.root:
+        print(f"PASS: {len(manifest['sources'])} original source hashes")
+    else:
+        print(f"NOT RUN: {len(manifest['sources'])} original source hashes (no --root)")
+    print("NOT RUN: OFTv2 training, inference, numerical and visual quality validation")
+    elapsed = time.perf_counter() - started
+    print(f"Historical evidence verification passed in {elapsed:.2f}s")
