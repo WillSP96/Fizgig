@@ -1,3 +1,9 @@
+> [!IMPORTANT]
+> **Unofficial Fizgig fork by [WillSP96](https://github.com/WillSP96/Fizgig) - branch `windows-memory`.**
+> [Peter Neill's original Fizgig](https://github.com/shootthesound/Fizgig) is maintained separately.
+> Please report fork issues to WillSP96. The contact, donation, referral and hosted template links below belong to the original project.
+> The updater pulls from your configured Git branch. Check its destination before continuing. Switching to upstream can remove fork features.
+
 # Install and requirements
 
 [← Back to the README](../README.md)
@@ -46,29 +52,13 @@ Full fine-tuning (experimental, Krea 2 & MiniMax H3) needs more than the above a
 Clone the repo:
 
 ```bash
-git clone https://github.com/shootthesound/Fizgig.git
+git clone --branch windows-memory https://github.com/WillSP96/Fizgig.git
 cd Fizgig
 ```
 
 **Clone it rather than downloading the ZIP:** `update_fizgig.bat` updates by pulling with git, which a ZIP install can't do.
 
-<details>
-<summary><b>Already installed from a ZIP? Fix it without starting over</b></summary>
-
-Open a terminal in your Fizgig folder and run:
-
-```bash
-git init
-git remote add origin https://github.com/shootthesound/Fizgig.git
-git fetch --depth 1 origin master
-git reset --hard FETCH_HEAD
-git branch -M master
-git branch --set-upstream-to=origin/master master
-```
-
-Your model paths, output LoRAs, caches, presets and the venv are left alone. `update_fizgig.bat` works normally from then on.
-
-</details>
+For a ZIP installation, clone this branch in a new folder and keep the old folder until you have transferred your settings and data.
 
 ### Windows (NVIDIA, one-click)
 

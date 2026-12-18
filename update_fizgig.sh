@@ -3,8 +3,7 @@
 # AMD ROCm on Linux: run ./install_fizgig_rocm.sh again instead - this one installs CUDA packages.
 cd "$(dirname "$0")"
 if [ ! -x venv/bin/python ]; then
-    git pull
-    echo
+    echo "Unofficial Fizgig: update cancelled."
     echo "WARNING: venv not found - run python3 install_fizgig.py to set it up."
     exit 1
 fi
