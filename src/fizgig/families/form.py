@@ -426,7 +426,7 @@ def form(desc):
                    _row("OFTV2_INIT_WEIGHTS", "Initialize OFTv2 weights (optional)", "path",
                         "Raw or EMA OFTv2 export from this trainer, same targets/block size. Fresh optimizer, schedule and EMA; works across resolutions. Leave empty for full Resume Training.",
                         upload=True, start="lora", accept=".safetensors"),
-                   _row("OFTV2_LOADER", "OFTv2 model loader", "choice", "Streaming lowers startup RAM; plain floating-point source only. Standard supports legacy sources.", ("stream", "standard")),
+                   _row("OFTV2_LOADER", "OFTv2 model loader", "choice", "Streaming lowers startup RAM. Both loaders support original BF16 and Comfy INT8 ConvRot files.", ("stream", "standard")),
                    _row("OFTV2_ATTENTION", "OFTv2 attention backend", "choice", "Auto is recommended. Forced backends never silently fall back; math can need much more VRAM.", ("auto", "math", "flash", "cudnn", "efficient")),
                    _row("OFTV2_DETERMINISTIC", "Strict deterministic execution", "check", "Require deterministic PyTorch operations; unsupported operations stop the run. Math was repeatable at quarter MP; other combinations are experimental.", default=False)]
     if desc.loss_watch:
@@ -1821,12 +1821,16 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         if str(values.get("OPTIMIZER_TYPE", "")).lower() == "prodigy":
             disabled |= {"LR_SCHEDULER", "LR_WARMUP_STEPS"}
         # New network starts with explicit opt-in preview checkbox? Preserve user's choice; note bounds.
+        from fizgig.oftv2.source import source_warning
+        warning = source_warning(base_file)
         notes["NETWORK_TYPE"] = ("Experimental OFTv2: MOSS Base, batch 1, full checkpointing, "
                                  "same-base experimental previews, no adaptive LR. Unsupported settings are switched off.")
+        if warning:
+            notes["NETWORK_TYPE"] = "⚠ " + warning + "\n" + notes["NETWORK_TYPE"]
         notes["FAMILY_PRECISION"] = (
             "OFTv2 Auto chooses INT8 or BF16 based on available memory and hardware support. "
             "It prefers BF16 when the full model fits with headroom. Start logs the selected precision "
-            "and block swap count. Full resume keeps the saved plan. Use original BF16 source weights."
+            "and block swap count. Full resume keeps the saved plan. Original BF16 source weights are recommended."
         )
         disabled_choices["FAMILY_PRECISION"] = {launch.PRECISION_LABELS["nf4"]: "OFTv2 has no NF4 training path"}
         disabled_choices["OPTIMIZER_TYPE"] = {c: "OFTv2 optimizer not qualified" for c in _optimizers() if c not in oft_gui.OPTIMIZERS}
