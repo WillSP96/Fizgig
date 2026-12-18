@@ -5,6 +5,8 @@
 # http address still works.
 set -uo pipefail
 
+source /usr/local/bin/fork_source.sh || exit 1
+
 log() { echo "[fizgig] $*"; }
 TUNNELS=/tmp/fizgig_tunnels.json         # read by the web UI (fizgig/web/pod_stop.py tunnels())
 echo "{}" > "$TUNNELS"

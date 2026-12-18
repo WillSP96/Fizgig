@@ -100,6 +100,7 @@ ENV FIZGIG_POD=1 \
     XDG_CACHE_HOME=/workspace/.cache
 WORKDIR /workspace
 
+COPY docker/fork_source.sh /usr/local/bin/fork_source.sh
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 

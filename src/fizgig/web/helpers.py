@@ -658,23 +658,6 @@ def _check(h, mine):
             "training": i.get("training"), "pod": bool(i.get("pod"))}
 
 
-def _match_pod(h, lv, mine):
-    """A pod of the list on another build, free: asked to run this computer's (pod_version.py). Asked again a minute
-    and a half later while it differs (busy then, or switching: it is back on the new build in under a minute)."""
-    if time.time() - lv.get("match_at", 0) < 90:
-        return
-    lv["match_at"] = time.time()
-    try:
-        d = Client(h["url"], h.get("cookie", "")).call("/api/pod/match", {"commit": mine, "by": socket.gethostname(),
-                                                                          "auto": True}, timeout=15)
-    except Exception as e:
-        lv["match"] = ""                       # a pod from before this: it says nothing, the build note stays
-        logger.info(f"[helpers] matching {h.get('name')}: {e}")
-        return
-    lv["match"] = ("Switching to this computer's Fizgig" if d.get("switching") else d.get("busy") or d.get("error")
-                   or "")
-
-
 def listing(look=False):
     """The Helpers tab: each helper with its state and jobs, computers it could add, pods this one could help. `look`:
     the tab is open, so the network is searched for Fizgigs to add."""
@@ -966,9 +949,9 @@ def _check_loop():
                     lv["match"] = ""         # on the list with no job: it stays on its own Fizgig until one is ticked
                 elif r.get("pod") and r.get("state") == "ready" and r.get("build") not in ("", "same", None) and \
                         _lead["mine"]:
-                    _match_pod(h, lv, _lead["mine"])
+                    lv["match"] = "Open the pod in the app to confirm a build switch"
                 elif r.get("pod") and r.get("state") == "busy" and r.get("build") not in ("", "same", None):
-                    lv["match"] = "It switches to this computer's Fizgig once its run is done"
+                    lv["match"] = "Open the pod after the run to confirm a build switch"
                 elif r.get("build") in ("", "same"):
                     lv["match"] = ""
             if _local.get("uuid") and _local_clash():

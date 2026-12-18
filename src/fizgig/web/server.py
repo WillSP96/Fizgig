@@ -5243,6 +5243,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not base:
                     return self.json({"error": "This computer has no address on a network for a phone to open."}, 400)
                 return self.json({"url": base + "?phone=" + _phone_pass_new(), "seconds": 30})
+            if path in ("/api/pod/match", "/api/pod/newest") and (b.get("auto") or b.get("fork_confirmed") is not True):
+                return self.json({"error": "This unofficial fork requires confirmation before switching the pod build."})
             if path == "/api/pod/match":            # a pod: run this computer's Fizgig (pod_version.py)
                 from fizgig.web import pod_version
                 return self.json(pod_version.match(b.get("commit"), str(b.get("by") or "")[:80], bool(b.get("auto"))))
