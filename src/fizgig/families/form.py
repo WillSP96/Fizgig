@@ -21,6 +21,8 @@ self.settings defaults, and a family's first preset is applied over them on a fi
 import os
 
 from fizgig.families import launch
+from fizgig.oftv2 import gui as oft_gui
+from fizgig.oftv2 import reference_config
 
 ADAPTIVE_MIN = ("1e-5", "5e-5", "1e-4", "2e-4", "3e-4")
 ADAPTIVE_MAX = ("1e-4", "2e-4", "3e-4", "4e-4")
@@ -28,7 +30,8 @@ MEGAPIXELS = ("0.25", "0.37", "0.5", "0.75", "1.0", "1.05", "1.5", "2.0", "2.4",
 SWAP = ("Auto (detect from GPU)", "0  (No swap — 16GB fp8 / 24GB bf16)", "4  (Light — 14GB fp8 / 20GB bf16)",
         "8  (Moderate — 12GB fp8 / 16GB bf16)", "12 (Aggressive — 10GB fp8 / 12GB bf16)", "16 (Max — 8GB fp8 / 10GB bf16)",
         "1", "2", "3", "5", "6", "7", "9", "10", "11", "13", "14", "15")        # the desktop's Blocks Swap list
-NETWORK_TYPES = {"lora": "LoRA (standard)", "lokr": "LoKR (Kronecker)"}
+
+NETWORK_TYPES = {"lora": "LoRA (standard)", "lokr": "LoKR (Kronecker)", "oftv2": oft_gui.LABEL}
 EMA = ("Off", "0.98 (recommended)", "0.99 (stronger)", "0.995 (long runs only)")
 EMA_SHORT = "Short run (window = ¼ of the run)"
 EMA_HINT = ("Saves and previews a running average of the LoRA instead of its latest step: smoother, less overbaked. "
@@ -46,7 +49,7 @@ CAPTION_DROPOUTS = ("Off", "0.05", "0.10 (strong)")
 # first row is, its rows side by side, their hints behind its ?
 ROW_GROUPS = (
     ("lr", "Learning rate", ("LEARNING_RATE", "ADAPTIVE_LR", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX")),
-    ("network", "Network", ("NETWORK_TYPE", "NETWORK_DIM", "NETWORK_ALPHA", "LOKR_FACTOR")),
+    ("network", "Network", ("NETWORK_TYPE", "NETWORK_DIM", "NETWORK_ALPHA", "LOKR_FACTOR", "OFTV2_BLOCK_SIZE", "OFTV2_TARGETS", "OFTV2_INIT_WEIGHTS", "OFTV2_LOADER", "OFTV2_ATTENTION", "OFTV2_DETERMINISTIC")),
     ("length", "Length", ("MAX_TRAIN_EPOCHS", "SEED")),
     ("size", "Picture size", ("DATASET_MEGAPIXELS", "CLIP_MEGAPIXELS", "STAGE_MP", "STAGE_UNTIL")),
     ("context", "Context LoRA", ("CONTEXT_LORA_PATH", "CONTEXT_LORA_STRENGTH")),
@@ -82,8 +85,9 @@ def caption_dropout_share(label):
 
 # the desktop app's self.settings defaults (lora_trainer_gui.py), for the keys these forms carry
 DEFAULTS = {
+    **reference_config.DEFAULTS,
     "LORA_NAME": "", "LEARNING_RATE": "4e-4", "LORA_LR_RATIO": "1", "NETWORK_DIM": "4", "NETWORK_ALPHA": "4",
-    "NETWORK_TYPE": "LoRA (standard)", "LOKR_FACTOR": "8", "MAX_TRAIN_EPOCHS": "12", "SAVE_EVERY_N_EPOCHS": "1",
+    "NETWORK_TYPE": "LoRA (standard)", "LOKR_FACTOR": "8", "OFTV2_BLOCK_SIZE": "16", "OFTV2_INIT_WEIGHTS": "", "OFTV2_LOADER": "stream", "OFTV2_ATTENTION": "auto", "OFTV2_DETERMINISTIC": False, "MAX_TRAIN_EPOCHS": "12", "SAVE_EVERY_N_EPOCHS": "1",
     "SAVE_LATER": False, "SAVE_UNTIL_EPOCH": "10", "SAVE_EVERY_AFTER": "1",
     "SEED": "42", "BLOCKS_SWAP": "Auto (detect from GPU)", "RESUME_TRAINING": "", "OPTIMIZER_TYPE": "adamw8bit",
     "OPTIMIZER_ARGS": "", "GRADIENT_ACCUMULATION": "1", "BATCH_SIZE": "1", "MAX_GRAD_NORM": "1.0", "LR_SCHEDULER": "constant",
@@ -413,6 +417,18 @@ def form(desc):
                         [NETWORK_TYPES.get(t, t) for t in desc.network_types]),
                    _row("LOKR_FACTOR", "LoKR Factor", hint="8 is the sweet spot · 4 = four times the parameters: "
                         "stronger, a bigger file, and ~5 GB more VRAM with adamw (use adamw8bit) · above 8: just use LoRA")]
+    if "oftv2" in desc.network_types:
+        params += [_row("OFTV2_BLOCK_SIZE", "OFTv2 block size", "choice",
+                        "16 is the tested starting size. 8 and 32 passed synthetic tests; 64 is unqualified.",
+                        ("8", "16", "32", "64")),
+                   _row("OFTV2_TARGETS", "OFTv2 target modules", "choice",
+                        "Full includes attention and feed-forward layers. Q, K and V rotate independently.", ("full", "attention")),
+                   _row("OFTV2_INIT_WEIGHTS", "Initialize OFTv2 weights (optional)", "path",
+                        "Raw or EMA OFTv2 export from this trainer, same targets/block size. Fresh optimizer, schedule and EMA; works across resolutions. Leave empty for full Resume Training.",
+                        upload=True, start="lora", accept=".safetensors"),
+                   _row("OFTV2_LOADER", "OFTv2 model loader", "choice", "Streaming lowers startup RAM. Both loaders support original BF16 and Comfy INT8 ConvRot files.", ("stream", "standard")),
+                   _row("OFTV2_ATTENTION", "OFTv2 attention backend", "choice", "Auto is recommended. Forced backends never silently fall back; math can need much more VRAM.", ("auto", "math", "flash", "cudnn", "efficient")),
+                   _row("OFTV2_DETERMINISTIC", "Strict deterministic execution", "check", "Require deterministic PyTorch operations; unsupported operations stop the run. Math was repeatable at quarter MP; other combinations are experimental.", default=False)]
     if desc.loss_watch:
         params += [
             _row("KREA2_LOSS_WATCH", "Track how each image trains (per-image loss)", "check",
@@ -534,7 +550,19 @@ def form(desc):
                       "the model as it was, so the model's own man (or woman ...) is what stays. Empty, the trigger "
                       "word is just left out of them.\n"
                       "Fizgig LoRA Isolation: the box shows what Fizgig found. Type over it only if that is wrong."))],
-        # how often and how strongly the trigger-free pass runs is the tested recipe (every second step, x2): no control
+        *([_row("OFTV2_DOP_WEIGHT", "Strength without the trigger", hint="How strongly to keep the original result when the trigger is replaced by the class word (DOP)."),
+           _row("OFTV2_DOP_EVERY", "Steps between trigger-free passes", hint="Count individual batches before gradient accumulation. 2 adds a pass every other batch."),
+           _row("REFERENCE_ON", "Keep other subjects and styles closer to the base model", "check",
+                "Use captioned examples of what should stay the same. Each extra pass takes time, especially the first time an image is used. Turn off conventional regularisation first.",
+                fold="references", fold_label="Reference preservation", fold_on="REFERENCE_ON"),
+           *[row for group in ("GENERAL", "RELATED") for row in (
+               _row(f"REFERENCE_{group}_DIR", group.title() + " reference folder", "folder",
+                    "Optional folder of images with matching captions. Use captions without the trigger.", fold="references"),
+               _row(f"REFERENCE_{group}_WEIGHT", group.title() + " strength", hint="Higher values give these examples more influence. Zero turns this group off.", fold="references"),
+               _row(f"REFERENCE_{group}_COUNT", group.title() + " passes per 16 batches",
+                    hint="Count batches before gradient accumulation. Both groups can run on the same batch.", fold="references"))],
+           _row("REFERENCE_NOISE", "Noise variations per image", hint="Use 1 to 64. More variations use more cache space as training progresses.", fold="references")]
+          if "oftv2" in desc.network_types else []),
         # last, under everything that changes them: what training will use, per subject (one of its own captions)
         *[_row(f"_subject{n}_as", f"Subject {n} - what training will use", "note", hint_labels=True)
           for n in ((1, 2, 3, 4) if desc.multi_concept else (1,))],
@@ -592,10 +620,12 @@ def form(desc):
             _row("MASK_PRIOR", "Outside the mask, keep the model's own picture (prior preservation)", "choice",
                  "Off: outside the mask the LoRA still learns a little of your photos (as much as How much outside "
                  "the mask counts says).\n"
-                 "0.5, 1 or 2: outside the mask it learns to draw what the model itself would, so backgrounds and the "
+                 + ("0.25, " if desc.key == "moss_image" else "")
+                 + "0.5, 1 or 2: outside the mask it learns to draw what the model itself would, so backgrounds and the "
                  "model's look stay its own. The higher the number, the firmer.\n"
                  "Speed: each step takes up to about half as long again.",
-                 launch.MASK_PRIORS, hint_labels=True),                 # one spaced line per choice, name in bold
+                 ("Off", "0.25", *launch.MASK_PRIORS[1:]) if desc.key == "moss_image" else launch.MASK_PRIORS,
+                 hint_labels=True),                 # one spaced line per choice, name in bold
         ] + ([_row("BACKGROUND_KEPT", "Reduce the background sent through the model (faster training)", "choice",
                    "Trains faster by sending only part of the background through the model each step. The subject "
                    "and a narrow ring around it always go through; of the rest, a fresh random share each step, so "
@@ -960,11 +990,11 @@ def turbo_ticked_off(desc, values):
 
 NOT_IN_PRESETS = ("FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON", "FAMILY_PREVIEW_SMALL", "FAMILY_TURBO_STEPS", "FAMILY_TURBO_PACE", "CACHE_SAMPLE_MODEL",
                   "FAMILY_PREVIEW_LOOK",
-                  "RESUME_TRAINING", "CAPTION_TRIGGER_WORD",     # the trigger word is the training folder's
+                  "RESUME_TRAINING", "REFERENCE_GENERAL_DIR", "REFERENCE_RELATED_DIR", "OFTV2_INIT_WEIGHTS", "CAPTION_TRIGGER_WORD",     # the trigger word is the training folder's
                   "LORA_NAME")           # the name is the run's own (the training folder's unless typed): a preset
 #                                          saved from one run gave the next run that run's name (#455)
 # boxes a preset can't put an unknown value in (the desktop's _STRICT_COMBO_KEYS): the current choice stays
-STRICT_CHOICES = ("OPTIMIZER_TYPE", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX", "LR_SCHEDULER", "NETWORK_TYPE")
+STRICT_CHOICES = ("OPTIMIZER_TYPE", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX", "LR_SCHEDULER", "NETWORK_TYPE", "OFTV2_BLOCK_SIZE", "OFTV2_TARGETS", "OFTV2_LOADER", "OFTV2_ATTENTION")
 LEGACY_AREAS = {"All Layers": "Full Model", "Identity Blocks": "Identity",
                 "Style+Composition Blocks": "Style+Composition", "Details Blocks": "Details"}
 
@@ -1001,6 +1031,8 @@ def apply_preset(desc, values, preset, whole=False):
             p["SAMPLE_EVERY_N_EPOCHS"] = SLIDER_PREVIEW_EVERY
     rows = {r["key"]: r for sec in form(desc)["sections"] for r in sec["rows"] if r}
     for k in STRICT_CHOICES:
+        if k == "NETWORK_TYPE" and k in p and str(p[k]).lower().startswith("oftv2") and "oftv2" not in desc.network_types:
+            p.pop(k)
         if k in p and k in rows and rows[k].get("choices"):
             opts, v = [str(c) for c in rows[k]["choices"]], str(p[k])
             v = v if v in opts else next((c for c in opts if c.split(" ")[0] == v.split(" ")[0]), None)
@@ -1029,6 +1061,16 @@ def apply_preset(desc, values, preset, whole=False):
     return out
 
 
+_OFT_CONTROLS = set(reference_config.DEFAULTS) | oft_gui.NUMERIC_KEYS | {"OFTV2_BLOCK_SIZE", "OFTV2_INIT_WEIGHTS"}
+
+
+def _omit_inactive_oft(desc, values):
+    """Keep stale controls out of conventional presets and queued launch inputs."""
+    if desc.key != "moss_image" or not oft_gui.selected(desc, values):
+        for key in _OFT_CONTROLS:
+            values.pop(key, None)
+
+
 def to_preset(desc, values):
     """The form's values as a saved preset, in the desktop's format (presets/<model>/<name>.json): its settings by
     the same keys, the kind of training as FAMILY_EDIT / FAMILY_SLIDER / FAMILY_FT, Multi Concept's folder as the
@@ -1039,6 +1081,7 @@ def to_preset(desc, values):
     out = {k: v for k, v in values.items() if not k.startswith("__") and k not in model_keys and k != "FAMILY_KIND"
            and not _not_in_preset(k) and k not in {d for d, _t, _c in CONCEPT_ROWS}
            and not (k == "LORA_OUTPUT_DIR" and not str(v or "").strip())}      # an empty folder = the default
+    _omit_inactive_oft(desc, out)
     out.update(FAMILY_EDIT=kind == "edit", FAMILY_SLIDER=kind == "slider", FAMILY_FT=kind == "finetune")
     if desc.multi_concept:
         out["MINIMAX_CONCEPT_DIRS"] = [str(values.get(d) or "").strip()
@@ -1324,12 +1367,21 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     (auto-recaption needs it); speed_file: the preview Turbo LoRA is set and on disk; checkpoint_file: the preview
     checkpoint (Klein's Distilled) is."""
     hidden, disabled, notes, force, actions = set(), set(), {}, {}, {}
+    oft = oft_gui.selected(desc, values) and desc.key == "moss_image"
+    # Evaluate existing form rules using the effective OFTv2 settings, including stale presets.
+    oft_force = oft_gui.forced(desc, values) if oft else {}
+    values = {**values, **oft_force}
     disabled_choices = {}                         # {key: {choice: why}}: single choices greyed in a row of pills
     poll = False                                  # something is under way (a download): the page asks again soon
     ck_turbo = False                              # previews on a preview checkpoint that takes the Turbo LoRA
+    if oft:
+        # The browser follows preview defaults from these flags even for saved presets.
+        speed_file = checkpoint_file = False
     hidden |= ({"TURBO_MISSING"} if speed_file else
                {"FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_STEPS", "FAMILY_TURBO_PACE", "FAMILY_TURBO_ON"})
-    if not speed_file and speed_missing and desc.preview_speed() is not None:
+    if oft:
+        hidden.add("TURBO_MISSING")
+    elif not speed_file and speed_missing and desc.preview_speed() is not None:
         # set in Preferences but moved or deleted (#421): say so, not "Set it in Preferences"
         notes["TURBO_MISSING"] = (f"The {desc.preview_speed().name} set in Preferences isn't there: {speed_missing}. "
                                   "Previews use the plain model until you set it again in Preferences.")
@@ -1753,6 +1805,44 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             disabled |= off
             for k in off:
                 notes.setdefault(k, BATCH_OFF)
+    if oft:
+        if not values.get("FAMILY_DOP"):
+            hidden |= {"OFTV2_DOP_WEIGHT", "OFTV2_DOP_EVERY"}
+        if not values.get("REFERENCE_ON"):
+            hidden |= {k for k in reference_config.DEFAULTS if k.startswith("REFERENCE_") and k != "REFERENCE_ON"}
+        if values.get("FAMILY_REG_ON"):
+            notes["FAMILY_REG_ON"] = "Disable conventional regularisation before starting OFTv2."
+        hidden |= oft_gui.HIDDEN - {"SAMPLE_ENABLED", "BATCH_SIZE", "COMPILE_BLOCKS", "ADAPTIVE_LR"}
+        disabled |= {"BATCH_SIZE", "COMPILE_BLOCKS", "ADAPTIVE_LR", "SAMPLE_CHECKPOINT", "FAMILY_TURBO_ON", "FAMILY_PREVIEW_LOOK", "SAMPLE_STRENGTHS"}
+        if values.get("FAMILY_REG_ON"):
+            hidden.discard("FAMILY_REG_ON")
+        hidden.discard("LEARNING_RATE")
+        force.update(oft_force)
+        if str(values.get("OPTIMIZER_TYPE", "")).lower() == "prodigy":
+            disabled |= {"LR_SCHEDULER", "LR_WARMUP_STEPS"}
+        # New network starts with explicit opt-in preview checkbox? Preserve user's choice; note bounds.
+        from fizgig.oftv2.source import source_warning
+        warning = source_warning(base_file)
+        notes["NETWORK_TYPE"] = ("Experimental OFTv2: MOSS Base, batch 1, full checkpointing, "
+                                 "same-base experimental previews, no adaptive LR. Unsupported settings are switched off.")
+        if warning:
+            notes["NETWORK_TYPE"] = "⚠ " + warning + "\n" + notes["NETWORK_TYPE"]
+        notes["FAMILY_PRECISION"] = (
+            "OFTv2 Auto chooses INT8 or BF16 based on available memory and hardware support. "
+            "It prefers BF16 when the full model fits with headroom. Start logs the selected precision "
+            "and block swap count. Full resume keeps the saved plan. Original BF16 source weights are recommended."
+        )
+        disabled_choices["FAMILY_PRECISION"] = {launch.PRECISION_LABELS["nf4"]: "OFTv2 has no NF4 training path"}
+        disabled_choices["OPTIMIZER_TYPE"] = {c: "OFTv2 optimizer not qualified" for c in _optimizers() if c not in oft_gui.OPTIMIZERS}
+        disabled_choices["FAMILY_EMA"] = {EMA_SHORT: "OFTv2 supports numeric EMA only"}
+        notes["BLOCKS_SWAP"] = "OFTv2 Auto estimates from the largest actual cached bucket at Start. On <=10 GiB cards, at least 36 blocks, or 40 above 1.1 MP. Full resume pins the saved plan."
+        notes["SAMPLE_ENABLED"] = "Experimental same-base previews only; 256–768 px, up to four prompts and 50 steps. EMA used if enabled; failure stops safely. Live changes ignored."
+        notes["ADAPTIVE_LR"] = "Deferred: the existing LoRA weight-growth heuristic has not been calibrated for rotations."
+        notes["BATCH_SIZE"] = "OFTv2 uses batch 1; gradient accumulation remains available."
+        if kind != "standard":
+            notes["NETWORK_TYPE"] += " Switch Training kind to Standard LoRA before starting OFTv2."
+    else:
+        hidden |= _OFT_CONTROLS
     if desc.swap_ring_size and not send_only:      # the ring only exists with Faster block swap on in Preferences
         hidden.add("SWAP_RING_SIZE")
     return {"hidden": sorted(hidden), "disabled": sorted(disabled), "notes": notes, "kind": kind,
@@ -1886,6 +1976,12 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
            captioner="", caption_overrides=None, caption_concept="", send_only_swap=False):
     """The launch plan's inputs from the form's values, as the desktop's _family_launch_inputs builds them."""
     v = {**DEFAULTS, **({"SAMPLE_PROMPT": desc.sample_prompt} if desc.sample_prompt else {}), **values}
+    oft = oft_gui.selected(desc, v) and desc.key == "moss_image"
+    if oft:
+        v.update(oft_gui.forced(desc, v))
+        v.update(NETWORK_DIM="16", NETWORK_ALPHA="16")  # unused placeholders for shared CLI
+        send_only_swap = False
+    _omit_inactive_oft(desc, v)
     kind = _kind(desc, v)
     b = lambda k: bool(v.get(k))
     s = lambda k: str(v.get(k, "") if v.get(k) is not None else "").strip()

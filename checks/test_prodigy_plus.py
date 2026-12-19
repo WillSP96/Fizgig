@@ -89,7 +89,13 @@ def test_every_save_and_preview_in_the_trainer_uses_the_eval_weights():
     assert "ema.swap_in()" not in body and "ema.swap_out()" not in body         # all through evw
     assert "seed=sd, ema=evw," in body and "ckpt_previews.render(dit, net, evw," in body
     assert body.count("swapped=bool(swapped), ema=evw)") == 2                   # training maps, start and epochs
-    saves = [m.start() for m in re.finditer(r"net\.save\(", body)]
+    # OFTv2 also exports raw rotations alongside EMA. Only this companion precedes the swap.
+    export = body[body.index("    def save_lora("):body.index("    def previews(")]
+    raw = 'net.save(raw_path, {**metadata(epoch), "oftv2_weights": "raw"})'
+    assert body.count(raw) == 1
+    assert export.index("if oft:") < export.index("if ema is not None:") < export.index(raw)
+    assert export.index(raw) < export.index("evw.swap_in()") < export.index("net.save(path,") < export.index("evw.swap_out()")
+    saves = [m.start() for m in re.finditer(r"net\.save\(", body) if not body.startswith(raw, m.start())]
     for i in saves:
         before = body[max(0, i - 400):i]
         assert "evw.swap_in()" in before or "start.safetensors" in body[i:i + 80], body[i:i + 80]

@@ -21,14 +21,18 @@ def request(desc, values):
     """(precision, blocks_to_swap, megapixels, batch) as Start would hand them to the trainer, or None when Auto
     plans nothing here (both chosen by hand, a batch of 1, or a family that doesn't batch)."""
     from fizgig.families import launch
+    from fizgig.oftv2 import gui as oft_gui
+    oft = desc.key == "moss_image" and oft_gui.selected(desc, values)
+    if oft:
+        values = {**values, **oft_gui.forced(desc, values)}
     batch = launch.batch_size(desc, values)
-    if batch <= 1 or not (desc.train_memory or desc.own_plan):     # no figures: no note
+    if (batch <= 1 and not oft) or not (desc.train_memory or desc.own_plan):     # no figures: no note
         return None
     if launch.ft_on(desc, values):        # a fine-tune plans its windows (the fine-tune card's line), not this
         return None
     precision = launch.precision_key(desc, values.get("FAMILY_PRECISION")) if len(desc.precisions) > 1 else "bf16"
     swap = launch.swap_blocks(values.get("BLOCKS_SWAP"))
-    if precision != "auto" and swap >= 0:
+    if precision != "auto" and swap >= 0 and not oft:
         return None
     try:
         mp = float(str(values.get("DATASET_MEGAPIXELS") or "").split()[0])
@@ -49,6 +53,19 @@ def models(desc, lookup):
 def run_for(desc, values, files):
     """What an own_plan family's planner weighs (train.py's `run` for plan_run): the DiT file and the adapter's size
     settings as Start would send them; None for a family the shared figures plan, or when the DiT file isn't here."""
+    from fizgig.oftv2 import gui as oft_gui
+    if desc.key == "moss_image" and oft_gui.selected(desc, values):
+        try:
+            from fizgig.families import launch
+            run = {"network_type": "oftv2", "block_size": oft_gui.block_size(values),
+                   "attention": values.get("OFTV2_ATTENTION", "auto"),
+                   "deterministic": bool(values.get("OFTV2_DETERMINISTIC", False))}
+            kept = launch.background_kept(desc, values)
+            if kept != "1":
+                run["background_kept"] = kept
+            return run
+        except ValueError:
+            return None
     if not desc.own_plan:
         return None
     dit = desc.model_path("dit", (files or {}).get)
@@ -107,6 +124,8 @@ def _run(key, family, req, env, run=None, ring_size=2):
     try:
         cmd = [sys.executable, "-m", "fizgig.web.batch_plan", family, precision, str(swap), str(mp),
                str(batch)] + ([json.dumps(run)] if run else [])
+        if (run or {}).get("network_type") == "oftv2":
+            cmd.insert(1, "-P")
         if int(ring_size or 2) > 2:
             cmd += ["--ring_size", str(int(ring_size))]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=BASE_DIR, env=env,
@@ -123,7 +142,9 @@ def line(desc, values, env, busy=False, files=None, send_only=False):
     says nothing about an empty card's - no note. files: models(desc, ...), for an own_plan family."""
     req = None if busy else request(desc, values)
     run = run_for(desc, values, files) if req else None
-    if req is None or (desc.own_plan and run is None):
+    from fizgig.oftv2 import gui as oft_gui
+    oft = desc.key == "moss_image" and oft_gui.selected(desc, values)
+    if req is None or ((desc.own_plan or oft) and run is None):
         return "", False
     ring = _ring_for(desc, values, send_only)
     key = (desc.key,) + req + ((ring,) if ring > 2 else ()) + ((json.dumps(run, sort_keys=True),) if run else ())
@@ -135,9 +156,11 @@ def line(desc, values, env, busy=False, files=None, send_only=False):
             if got == "new":
                 got = "running"
     if got == "running":
-        return "Working out what this batch needs on this card…", True
+        return ("Estimating OFTv2 memory on this card…" if oft else "Working out what this batch needs on this card…"), True
     if not got:
         return "", False
+    if oft:
+        return got.get("note", "") if isinstance(got, dict) else "", False
     return note(desc, tuple(got[0]), tuple(got[1]), req[3]), False
 
 
@@ -236,8 +259,30 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
         print("null")
         raise SystemExit
     desc = get(fam)
-    driver = desc.load_driver()
     free = quant.free_vram_gb()
+    if (run or {}).get("network_type") == "oftv2":
+        from fizgig.oftv2.planner import plan as oft_plan, attention_reserve
+        try:
+            from fizgig.oftv2.hardware import inventory
+            from fizgig.utils.gpu_backend import background_kept
+            hw = inventory()
+            kept = background_kept(run.get("background_kept", "1"), desc.key)
+            background_reserve = quant.thinning_extra_gb(kept)
+            extra = attention_reserve(float(mp), run.get("attention", "auto"), run.get("deterministic", False))
+            if precision == "auto" or int(swap) < 0:
+                free -= extra + background_reserve
+                if free <= 0:
+                    raise ValueError("The extra memory for attention and masked training exceeds available VRAM; lower MP or use explicit measured placement")
+            p, n, why = oft_plan(precision, int(swap), float(mp), int(run["block_size"]), free, quant.card_gb(),
+                                 native_bf16=hw['native_bf16'])
+            msg = f"OFTv2 target-size estimate: {p}, {n} swapped blocks. {why}. Math attention extra-memory allowance {extra:.2f} GiB (provisional). Actual largest bucket and kernels are checked at Start."
+            if background_reserve and (precision == "auto" or int(swap) < 0):
+                msg += f" Includes {background_reserve:g} GiB for varying token counts on Windows."
+        except (ValueError, OSError) as e:
+            msg = str(e)
+        print(json.dumps({"note": msg}))
+        raise SystemExit
+    driver = desc.load_driver()
 
     def plan(n):
         if run is not None:

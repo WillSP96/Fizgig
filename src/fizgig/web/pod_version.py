@@ -154,7 +154,7 @@ def _switch(commit, by):
         return
     try:
         with open(PIN, "w", encoding="utf-8") as f:
-            json.dump({"commit": commit, "by": by, "at": time.time()}, f)
+            json.dump({"commit": commit, "fork_confirmed": True, "by": by, "at": time.time()}, f)
     except OSError as e:
         print(f"[fizgig] Couldn't keep the version for the next start ({e})", flush=True)
     print("[fizgig] Starting the web UI again on that version", flush=True)
@@ -200,7 +200,10 @@ def boot():
     this same command runs again on it. Any trouble: say so and carry on with what's checked out."""
     if not allowed():
         return
-    pin = pinned().get("commit", "")
+    saved = pinned()
+    if saved.get("fork_confirmed") is not True:
+        return
+    pin = saved.get("commit", "")
     if not pin or head() == pin:
         return
     print(f"[fizgig] This pod runs the Fizgig of the computer using it ({pin[:7]}): switching to it", flush=True)

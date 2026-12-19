@@ -18,6 +18,7 @@ MOSSImage model, not ... reference-image variants").
 """
 import logging
 import math
+import os
 
 import numpy as np
 import torch
@@ -140,6 +141,8 @@ class MOSSImageDriver(FamilyDriver):
         """The FLUX.2 autoencoder (flux2-vae.safetensors / Klein's ae.safetensors), fp32 as the reference runs it."""
         from fizgig.flux3.autoencoder import load_flux3_vae
         return load_flux3_vae(path, device=device)
+
+    oftv2_training = False
 
     def load_text_encoder(self, path, device):
         """Text-only Qwen3.5-9B (no vision tower, LM head or MTP head) in bf16: resident (about 15 GB) when it fits
@@ -320,6 +323,12 @@ class MOSSImageDriver(FamilyDriver):
         noise = torch.randn(x0.shape, generator=generator).to(x0.device)
         t = self._sample_t(generator, min_t, max_t, self._t_mu())
         xt = (1 - t) * x0 + t * noise
+        if self.oftv2_training and prior is not None and loss_mask is not None and bool((loss_mask >= 1).all()):
+            if not getattr(self, "_warned_full_mask", False):
+                import warnings
+                warnings.warn("Full mask: outside-mask preservation has no effect.", stacklevel=2)
+                self._warned_full_mask = True
+            prior = None
         from fizgig.families.thinning import wanted
         frac = wanted(self, loss_mask, refs, diff_ref, x0.shape[0])
         if frac is not None:
@@ -347,7 +356,11 @@ class MOSSImageDriver(FamilyDriver):
             return F.mse_loss(pred, target), {"t": t}
         loss = weighted_loss((pred - target).pow(2).mean(dim=1), wgt, mw)
         if base is not None:
-            loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=1), mw, wgt)
+            concept = loss
+            loss = with_prior(concept, prior, base, (pred - base).pow(2).mean(dim=1), mw, wgt)
+            if self.oftv2_training and os.environ.get("FIZGIG_OFTV2_LOSS_LOG") == "1":
+                logger.info("[preservation] concept=%g outside_weighted=%g", concept.detach().item(),
+                            (loss - concept).detach().item())
         return loss, {"t": t}
 
     def stack_conds(self, conds):

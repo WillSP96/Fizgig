@@ -989,6 +989,10 @@ async function refreshState() {
     row.querySelectorAll("[data-part]").forEach((p) => { p.style.display = hidden.has(p.dataset.part) ? "none" : ""; });
     // single choices greyed in a row of pills (Fizgig LoRA Isolation with one subject)
     const off = ((S.state.disabled_choices || {})[k]) || {};       // {choice: why}, the why on hover
+    row.querySelectorAll("select option").forEach((o) => {
+      if (o.value in off) { o.disabled = true; o.dataset.choiceOff = "1"; o.title = off[o.value]; }
+      else if (o.dataset.choiceOff) { o.disabled = false; delete o.dataset.choiceOff; o.title = ""; }
+    });
     row.querySelectorAll(`input[type="radio"][name="f_${k}"]`).forEach((rb) => {
       if (rb.value in off) rb.disabled = true;
       const lab = rb.closest("label");
@@ -2637,8 +2641,9 @@ function runSummary() {
   const first = (x) => String(x == null ? "" : x).split(" (")[0];
   // a LoKR has a factor, not a rank (its rank and alpha boxes are hidden and unused); a slider is always a LoRA
   const lokr = /^LoKR/.test(String(v.NETWORK_TYPE || "")) && !yes("FAMILY_SLIDER");
-  const net = [lokr ? "LoKR" : "LoRA", lokr ? `factor ${v.LOKR_FACTOR || 8}` : v.NETWORK_DIM ? `rank ${v.NETWORK_DIM}` : "",
-    !lokr && v.NETWORK_ALPHA && v.NETWORK_ALPHA !== v.NETWORK_DIM ? `alpha ${v.NETWORK_ALPHA}` : "",
+  const oft = /^OFTv2/.test(String(v.NETWORK_TYPE || ""));
+  const net = [oft ? "OFTv2" : lokr ? "LoKR" : "LoRA", oft ? `block size ${v.OFTV2_BLOCK_SIZE || 16}` : lokr ? `factor ${v.LOKR_FACTOR || 8}` : v.NETWORK_DIM ? `rank ${v.NETWORK_DIM}` : "",
+    !oft && !lokr && v.NETWORK_ALPHA && v.NETWORK_ALPHA !== v.NETWORK_DIM ? `alpha ${v.NETWORK_ALPHA}` : "",
     yes("MASKED_TRAINING") ? "masked" : "", v.FAMILY_EMA && !/^off/i.test(v.FAMILY_EMA) ? `EMA ${first(v.FAMILY_EMA)}` : "",
     v.CAPTION_DROPOUT && !/^off/i.test(v.CAPTION_DROPOUT) ? `caption dropout ${first(v.CAPTION_DROPOUT)}` : ""];
   const spec = el("button", {class: "rs-spec", text: S.rsSpec ? "Hide full spec" : "{ } Full spec",
@@ -12653,10 +12658,12 @@ function showAbout(a) {
     const say = el("span", {class: "field-hint"});
     $("aboutUpdate").replaceChildren(`This pod runs the same Fizgig as ${pv.by || "the computer that last used it"}, so ` +
       "the two work together, and keeps it at every start. ", el("button", {class: "btn btn-sm", text: "Use the newest Fizgig",
-      title: "Start this pod's Fizgig again on the newest version (the computer switches it back when it next opens it)",
+      title: "Start this pod's Fizgig again on the newest version (this can remove fork changes)",
       onclick: async () => {
         try {
-          await api("/api/pod/newest", {});
+          if (!window.confirm("Unofficial Fizgig fork. Reset this pod to its configured Git ref? This can discard local changes and fork features.")) return;
+          const result = await api("/api/pod/newest", {fork_confirmed: true});
+          if (result.error || result.busy) { say.textContent = result.error || result.busy; return; }
           say.textContent = " Starting again on the newest Fizgig: the page reloads when it's back.";
           for (let i = 0; i < 200; i++) {
             await new Promise((res) => setTimeout(res, 3000));

@@ -380,6 +380,17 @@ def check_after(rocm):
 
 
 def main():
+    print("WARNING: Unofficial Fizgig fork (WillSP96).")
+    print("This updater pulls from the configured Git tracking branch, restores launchers and updates dependencies.")
+    print("If it tracks official Fizgig, continuing can remove fork features or break this installation.")
+    try:
+        confirmed = interactive() and input("Continue updating? [y/N] ").strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt, OSError):
+        confirmed = False
+    if not confirmed:
+        print("Update cancelled.")
+        raise SystemExit(3)
+
     try:
         sys.stdout.reconfigure(line_buffering=True)     # keep our lines in order with the child processes' output in a log
     except (AttributeError, ValueError):
@@ -392,7 +403,8 @@ def main():
     # Older installers overwrote the tracked launchers; restore them so they never block the pull.
     for launcher in (("Launch Fizgig AMD.bat", "run_fizgig.bat") if rocm else ("run_fizgig.bat",)):
         quiet(["git", "checkout", "--", launcher])
-    run(["git", "pull"])
+    if run(["git", "pull", "--ff-only"]) != 0:
+        fail("Git pull failed. Check the tracking branch and local changes before retrying.")
     choose(rocm)                  # after the pull: requirements.txt now says which PyTorch this version wants
     print()
     print("Installing/updating dependencies...")

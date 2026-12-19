@@ -1,3 +1,9 @@
+> [!IMPORTANT]
+> **Unofficial Fizgig fork by [WillSP96](https://github.com/WillSP96/Fizgig) - branch `oftv2-merged`.**
+> [Peter Neill's original Fizgig](https://github.com/shootthesound/Fizgig) is maintained separately.
+> Please report fork issues to WillSP96. The contact, donation, referral and hosted template links below belong to the original project.
+> The updater pulls from your configured Git branch. Check its destination before continuing. Switching to upstream can remove fork features.
+
 <h1 align="center">Fizgig — LoRA & Fine-tune Studio for Klein 9B, Flux 3 Image Klein, Fibo 2.0, Krea 2, MiniMax H3, Vimoo 1.0 Lite, Qwen Image 2.1, MOSS-Image, Ideogram 4.6, Z-Image Turbo &amp; Base, SDXL &amp; Anima</h1>
 
 <p align="center">
@@ -201,7 +207,7 @@ Needs an NVIDIA RTX 30/40/50-series or an AMD Radeon with ROCm, Windows 10/11 or
 Clone the repo rather than downloading the ZIP (the updater pulls with git):
 
 ```bash
-git clone https://github.com/shootthesound/Fizgig.git
+git clone --branch oftv2-merged https://github.com/WillSP96/Fizgig.git
 cd Fizgig
 ```
 
@@ -298,3 +304,7 @@ Model weights are **not** covered by this license — each model carries its own
 I'm available for consulting on local AI training pipelines, custom workflow tooling, and
 private model work — the same engineering that's in Fizgig, applied to your studio's
 hardware and IP. Get in touch: **peter@shootthesound.com**.
+
+### Experimental OFTv2 for MOSS Image Base
+
+In standard training, select **OFTv2 (experimental)** under Network. LoRA remains the default. Start with the original BF16 checkpoint, AdamW, batch size 1 and a fixed learning rate. See the [training guide](docs/oftv2.md) and [CLI options](docs/CLI.md#experimental-moss-image-oftv2).
